@@ -41,6 +41,7 @@ type scratchApp struct {
 	gen         uint64
 	fontSize    float32
 	pinned      bool
+	quitting    bool
 	dirty       bool
 	lastVersion uint64
 	lastHash    [32]byte
@@ -111,8 +112,13 @@ func Run(s *store.Store) error {
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.showAndFocus()
 	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		a.mu.Lock()
+		a.quitting = true
+		a.mu.Unlock()
+	})
 	mygo.App.OnWindowAllClosed(func() {
-		// Keep resident so Alt+N or Spotlight re-summons instantly.
+		// Keep resident so Alt+N, Tray icon, or Spotlight re-summons instantly.
 	})
 
 	mygo.App.WhenReady(func() {
@@ -137,7 +143,17 @@ func Run(s *store.Store) error {
 			a.flushNow("autosave")
 		})
 		a.win.OnClose(func(e *mygo.CloseEvent) {
-			a.flushNow("autosave")
+			a.mu.Lock()
+			quitting := a.quitting
+			a.mu.Unlock()
+			if !quitting {
+				// macOS menu bar Cmd+W triggers native window close before OnWindowShortcut.
+				// Prevent destruction and hide instead so Tray / Alt+N / Spotlight can reopen it.
+				e.PreventDefault()
+				a.hideWindow()
+				return
+			}
+			_ = a.flushNow("quit")
 		})
 
 		_ = mygo.GlobalShortcut.Register("Alt+N", func() {
@@ -926,7 +942,10 @@ func (a *scratchApp) setupTray() {
 		{
 			Label: "退出 Scratchpad",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.flushNow("quit")
+				a.mu.Lock()
+				a.quitting = true
+				a.mu.Unlock()
+				_ = a.flushNow("quit")
 				mygo.App.Quit()
 			},
 		},
