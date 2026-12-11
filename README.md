@@ -6,7 +6,7 @@
 
 ## 一键安装（无需安装 Go）
 
-前往 [**GitHub Releases**](https://github.com/aswrise/scratchpad/releases/latest) 下载对应安装包：
+前往 [**GitHub Releases**](https://github.com/aswrise/vellum/releases/latest) 下载对应安装包：
 
 * **macOS（Apple Silicon & Intel 通用）**：下载 `Vellum-*-macos-universal.dmg`，双击后将 **Vellum.app** 拖入 **Applications**，随后可用 `⌘ + Space` 搜索 **Vellum** 启动。
   > 未签名个人应用首次打开如遇 macOS 拦截，请右键 `Vellum.app` → **打开**，或在终端执行一次：`xattr -cr /Applications/Vellum.app`
