@@ -428,6 +428,44 @@ func (s *Store) RestoreNote(name string) error {
 	return nil
 }
 
+// RenameNote atomically renames a note on disk, migrates its pin state, and commits to Git.
+func (s *Store) RenameNote(oldName, newName string) (string, error) {
+	oldClean := SanitizeName(oldName)
+	newClean := SanitizeName(newName)
+	if oldClean == newClean {
+		return oldClean, nil
+	}
+	if err := s.withFileLock(func() error {
+		oldPath := s.NotePath(oldClean)
+		newPath := s.NotePath(newClean)
+		if _, err := os.Stat(oldPath); err != nil {
+			return err
+		}
+		if _, err := os.Stat(newPath); err == nil {
+			return fmt.Errorf("note %q already exists", newClean)
+		}
+		if err := os.Rename(oldPath, newPath); err != nil {
+			return err
+		}
+		pinned := s.loadPinned()
+		if pinned[oldClean] {
+			delete(pinned, oldClean)
+			pinned[newClean] = true
+			var lines []string
+			for k := range pinned {
+				lines = append(lines, k)
+			}
+			sort.Strings(lines)
+			_ = os.WriteFile(s.pinnedFilePath(), []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+		}
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	_ = s.GitCommit(fmt.Sprintf("note: rename %s -> %s", oldClean, newClean))
+	return newClean, nil
+}
+
 func HashContent(content string) [32]byte {
 	return sha256.Sum256([]byte(content))
 }

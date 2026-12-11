@@ -54,6 +54,8 @@ type scratchApp struct {
 	switcherQuery  string
 	switcherIdx    int
 	confirmDelete  string
+	renamingTitle  bool
+	renameDraft    string
 	toolbarOpen    bool
 	toolbarPop     toolbarPopup
 	linkInput      string
@@ -277,6 +279,7 @@ func (a *scratchApp) render(c *ui.Context) {
 	active := a.activeNote
 	pinned := a.pinned
 	switcherOpen := a.switcherOpen
+	renamingTitle := a.renamingTitle
 	bodyFontSize := a.fontSize
 	a.mu.Unlock()
 	if bodyFontSize == 0 {
@@ -364,20 +367,45 @@ func (a *scratchApp) render(c *ui.Context) {
 
 					ui.Spacer(c)
 
-					// Center: active note title (click to open notes switcher)
-					ui.Row(c).
-						Padding(4, 10).
-						Radius(7).
-						AlignItems(ui.Center).
-						OnClick(func() {
-							a.toggleSwitcher()
-						}).
-						Children(func() {
-							ui.Text(c, active).
-								FontSize(13.5).
-								FontWeight(550).
-								TextColor(pal.textMuted)
+					// Center: active note title (click to rename inline; Enter to save, Esc to cancel)
+					if renamingTitle {
+						c.OnWindowShortcut(0, ui.KeyEscape, func() {
+							a.cancelRenameTitle()
 						})
+						ui.Row(c).
+							Width(160).
+							Height(26).
+							Padding(0, 8).
+							Radius(7).
+							Background(pal.pillActiveBg).
+							Border(1, pal.outerBorder).
+							AlignItems(ui.Center).
+							Children(func() {
+								ui.TextInputBase(c, &a.renameDraft).
+									FillWidth().
+									AutoFocus().
+									FontSize(13).
+									TextColor(pal.textPrimary).
+									OnSubmit(func() {
+										a.commitRenameTitle()
+									})
+							})
+					} else {
+						ui.Row(c).
+							Padding(4, 10).
+							Radius(7).
+							AlignItems(ui.Center).
+							Cursor(ui.CursorText).
+							OnClick(func() {
+								a.startRenameTitle()
+							}).
+							Children(func() {
+								ui.Text(c, active).
+									FontSize(13.5).
+									FontWeight(550).
+									TextColor(pal.textMuted)
+							})
+					}
 
 					ui.Spacer(c)
 
@@ -759,6 +787,74 @@ func (a *scratchApp) hideWindow() {
 	a.flushNow("autosave")
 	if a.win != nil {
 		a.win.Hide()
+	}
+}
+
+func (a *scratchApp) startRenameTitle() {
+	a.mu.Lock()
+	a.renamingTitle = true
+	a.renameDraft = a.activeNote
+	a.toolbarPop = popupNone
+	a.mu.Unlock()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *scratchApp) cancelRenameTitle() {
+	a.mu.Lock()
+	a.renamingTitle = false
+	a.renameDraft = ""
+	a.mu.Unlock()
+	a.focusEditor = true
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *scratchApp) commitRenameTitle() {
+	a.mu.Lock()
+	oldName := a.activeNote
+	draft := strings.TrimSpace(a.renameDraft)
+	a.renamingTitle = false
+	a.renameDraft = ""
+	a.mu.Unlock()
+
+	if draft == "" || store.SanitizeName(draft) == oldName {
+		a.focusEditor = true
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+
+	if err := a.flushNow("autosave"); err != nil {
+		return
+	}
+	a.ioMu.Lock()
+	renamed, err := a.store.RenameNote(oldName, draft)
+	a.ioMu.Unlock()
+	if err != nil {
+		a.focusEditor = true
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+
+	a.mu.Lock()
+	a.activeNote = renamed
+	a.gen++
+	a.mu.Unlock()
+	a.refreshMetas()
+	if notes, err := a.store.ListNotes(); err == nil {
+		a.mu.Lock()
+		a.notes = notes
+		a.mu.Unlock()
+	}
+	a.focusEditor = true
+	if a.win != nil {
+		a.win.Invalidate()
 	}
 }
 

@@ -199,6 +199,17 @@ func Run(s *store.Store, args []string) error {
 		fmt.Printf("cleared %d completed task(s)\n", removed)
 		return nil
 
+	case "rename", "mv":
+		if len(rest) < 2 {
+			return fmt.Errorf("usage: scratchpad rename <old> <new>")
+		}
+		renamed, err := s.RenameNote(rest[0], rest[1])
+		if err != nil {
+			return err
+		}
+		fmt.Println(s.NotePath(renamed))
+		return nil
+
 	case "restore":
 		if len(rest) == 0 {
 			return fmt.Errorf("usage: scratchpad restore <name>")
@@ -263,6 +274,7 @@ Usage:
   scratchpad                         Launch floating desktop app
   scratchpad notes                   List all notes
   scratchpad new <name>              Create a new note
+  scratchpad rename <old> <new>      Rename a note
   scratchpad read [note]             Print note content (default: inbox)
   scratchpad write [-n note] [text]  Overwrite note (arg or stdin)
   scratchpad append [-n note] <text> Append a line to note

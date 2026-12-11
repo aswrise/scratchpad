@@ -152,3 +152,39 @@ func TestPrefsFontSizePersistenceAndClamp(t *testing.T) {
 		t.Fatalf("expected clamped max %.1f, got %.1f", MaxFontSize, p.FontSize)
 	}
 }
+
+func TestRenameNotePreservesContentAndPin(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := s.CreateNote("draft"); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := s.Write("draft", "# Draft\n\nkeep me\n"); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if _, err := s.TogglePinNote("draft"); err != nil {
+		t.Fatalf("TogglePinNote: %v", err)
+	}
+
+	renamed, err := s.RenameNote("draft", "work-notes")
+	if err != nil || renamed != "work-notes" {
+		t.Fatalf("RenameNote: renamed=%q err=%v", renamed, err)
+	}
+	if s.Exists("draft") || !s.Exists("work-notes") {
+		t.Fatalf("expected draft removed and work-notes present")
+	}
+	got, _ := s.Read("work-notes")
+	if !strings.Contains(got, "keep me") {
+		t.Fatalf("content lost after rename: %q", got)
+	}
+	metas, _ := s.ListNoteMetas()
+	if len(metas) == 0 || metas[0].Name != "work-notes" || !metas[0].Pinned {
+		t.Fatalf("expected pin migrated to work-notes, got %+v", metas)
+	}
+	// Renaming onto an existing note must fail
+	if _, err := s.RenameNote("work-notes", DefaultNote); err == nil {
+		t.Fatalf("expected collision error when renaming onto existing note")
+	}
+}
