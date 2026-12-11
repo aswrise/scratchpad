@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0)'
+        required: true
+        default: 'v0.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Run tests
+        run: go test -race -count=1 ./...
+      - name: Build macOS Universal DMG
+        env:
+          VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          chmod +x scripts/build-macos-dmg.sh
+          ./scripts/build-macos-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/Vellum-*-macos-universal.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Embed Windows icon resource
+        shell: pwsh
+        run: |
+          go install github.com/akavel/rsrc@latest
+          $rsrc = Join-Path (go env GOPATH) "bin\rsrc.exe"
+          & $rsrc -ico assets\icon.ico -arch amd64 -o cmd\scratchpad\rsrc_windows_amd64.syso
+      - name: Build Windows GUI and CLI binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -ldflags="-s -w -H=windowsgui" -o dist\Vellum.exe ./cmd/scratchpad
+          go build -ldflags="-s -w" -o dist\vellum.exe ./cmd/scratchpad
+      - name: Build Inno Setup installer & portable zip
+        shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          $ver = $env:TAG.TrimStart('v')
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          } else {
+            $iscc = $iscc.Source
+          }
+          & $iscc "/DAppVersion=$ver" packaging\windows\vellum.iss
+          Compress-Archive -Path dist\Vellum.exe,dist\vellum.exe,README.md -DestinationPath "dist\Vellum-$($env:TAG)-windows-amd64-portable.zip" -Force
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            dist/Vellum-*-windows-amd64-setup.exe
+            dist/Vellum-*-windows-amd64-portable.zip
+
+  release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Vellum ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ### 一键安装 / 1-Click Install（无需安装 Go）
+
+            - **macOS (Apple Silicon & Intel Universal)**: 下载 `Vellum-*-macos-universal.dmg`，双击后将 **Vellum.app** 拖入 **Applications** 即可。
+              > 首次打开如遇 macOS 提示“无法验证开发者”，请右键点击 `Vellum.app` → **打开**，或在终端执行一次 `xattr -cr /Applications/Vellum.app`。
+            - **Windows (64-bit)**: 下载 `Vellum-*-windows-amd64-setup.exe`，双击一键安装（自动创建快捷方式、注册卸载程序、可选将 `vellum` CLI 加入 `PATH`）；也提供免安装绿色版 `*-portable.zip`。
+          files: |
+            release-assets/*
