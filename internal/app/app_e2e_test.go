@@ -394,3 +394,35 @@ func TestE2E_SelectionColorHighlight_AndMarkdownRoundTrip(t *testing.T) {
 		t.Fatalf("clearSelectionFormatting did not clear all inline styles: %+v", cleared)
 	}
 }
+
+func TestE2E_PasteIntoBulletPreservesListStyle(t *testing.T) {
+	a := newTestApp(t)
+	// Empty bullet point paragraph
+	a.doc.SetText(richtext.TextOf(richtext.Paragraph{
+		Style: richtext.ParagraphStyle{List: richtext.Bullets},
+	}))
+	a.doc.SetSelection(0, 0)
+
+	a.pasteTextPreservingStyle("粘贴到圆点后面的内容")
+	txt := a.doc.Text()
+	if txt.PlainText() != "粘贴到圆点后面的内容" {
+		t.Fatalf("unexpected pasted text: %q", txt.PlainText())
+	}
+	if st := txt.ParagraphStyleAt(0); st.List != richtext.Bullets {
+		t.Fatalf("bullet list style was lost on paste: got %+v", st)
+	}
+
+	// Multi-line paste inside a bullet list keeps bullet style on all pasted lines
+	end := txt.Len()
+	a.doc.SetSelection(end, end)
+	a.pasteTextPreservingStyle("\n第二条圆点\n第三条圆点")
+	txt2 := a.doc.Text()
+	if txt2.ParagraphCount() != 3 {
+		t.Fatalf("expected 3 bullet paragraphs, got %d", txt2.ParagraphCount())
+	}
+	for start := range txt2.Paragraphs() {
+		if st := txt2.ParagraphStyleAt(start); st.List != richtext.Bullets {
+			t.Fatalf("paragraph at %d lost bullet style: %+v", start, st)
+		}
+	}
+}

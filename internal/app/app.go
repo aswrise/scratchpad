@@ -543,11 +543,14 @@ func (a *scratchApp) render(c *ui.Context) {
 									return 6
 								},
 								OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+									if key == ui.KeyV && mods == primaryMod() {
+										return a.handlePaste(c)
+									}
 									return a.handleEditorKey(key, mods)
 								},
 								OnCommand: func(name string) bool {
 									if name == "paste" {
-										return a.pasteImageFromClipboard()
+										return a.handlePaste(c)
 									}
 									return false
 								},
@@ -750,13 +753,6 @@ func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 		return true
 	}
 
-	// Cmd+V (macOS) / Ctrl+V (Windows/Linux): paste clipboard image at caret if present.
-	if key == ui.KeyV && mods == primaryMod() {
-		if a.pasteImageFromClipboard() {
-			return true
-		}
-	}
-
 	// Cmd+Enter (macOS) / Ctrl+Enter (Windows/Linux): check/uncheck current task.
 	if key == ui.KeyEnter && mods == primaryMod() {
 		a.toggleCurrentParagraphTask()
@@ -835,6 +831,58 @@ func (a *scratchApp) toggleHeading(level int) {
 		a.doc.SetHeading(level)
 	}
 	a.checkDocEdited()
+}
+
+func (a *scratchApp) handlePaste(c *ui.Context) bool {
+	if a.pasteImageFromClipboard() {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	anchor, caret := a.doc.Selection()
+	from := anchor
+	if caret < from {
+		from = caret
+	}
+	dstStyle := a.doc.Text().ParagraphStyleAt(from)
+	if dstStyle.List == richtext.NoList && dstStyle.Heading == 0 && !dstStyle.Quote {
+		return false
+	}
+	text := c.Services().ReadClipboard()
+	if text == "" {
+		return false
+	}
+	a.pasteTextPreservingStyle(text)
+	return true
+}
+
+func (a *scratchApp) pasteTextPreservingStyle(raw string) {
+	text := strings.ReplaceAll(raw, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	anchor, caret := a.doc.Selection()
+	from, to := anchor, caret
+	if from > to {
+		from, to = to, from
+	}
+	dstStyle := a.doc.Text().ParagraphStyleAt(from)
+	typing := a.doc.TypingAttributes()
+	endPos := from + utf8.RuneCountInString(text)
+	a.doc.Edit(func(e *richtext.Edit) {
+		e.ReplaceString(from, to, text, typing)
+		e.FormatParagraphs(from, endPos, func(p *richtext.ParagraphStyle) {
+			p.List = dstStyle.List
+			p.Indent = dstStyle.Indent
+			p.Heading = dstStyle.Heading
+			p.Quote = dstStyle.Quote
+			p.QuoteDepth = dstStyle.QuoteDepth
+		})
+		e.Select(endPos, endPos)
+	})
+	a.checkDocEdited()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
 func (a *scratchApp) showAndFocus() {
