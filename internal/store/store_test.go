@@ -130,3 +130,25 @@ func TestNoteMetasPinningAndDeleteGuard(t *testing.T) {
 		t.Fatalf("expected restored beta content, got %q (err=%v)", restored, err)
 	}
 }
+
+func TestPrefsFontSizePersistenceAndClamp(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if p := s.LoadPrefs(); p.FontSize != DefaultFontSize {
+		t.Fatalf("expected default font size %.1f, got %.1f", DefaultFontSize, p.FontSize)
+	}
+	if err := s.SavePrefs(Prefs{FontSize: 17}); err != nil {
+		t.Fatalf("SavePrefs: %v", err)
+	}
+	if p := s.LoadPrefs(); p.FontSize != 17 {
+		t.Fatalf("expected persisted font size 17, got %.1f", p.FontSize)
+	}
+	if err := s.SavePrefs(Prefs{FontSize: 99}); err != nil {
+		t.Fatalf("SavePrefs clamp high: %v", err)
+	}
+	if p := s.LoadPrefs(); p.FontSize != MaxFontSize {
+		t.Fatalf("expected clamped max %.1f, got %.1f", MaxFontSize, p.FontSize)
+	}
+}

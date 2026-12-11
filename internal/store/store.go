@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,6 +42,55 @@ type NoteMeta struct {
 	Chars   int
 	ModTime time.Time
 	Pinned  bool
+}
+
+type Prefs struct {
+	FontSize float32 `json:"font_size"`
+}
+
+const (
+	DefaultFontSize float32 = 14.0
+	MinFontSize     float32 = 11.0
+	MaxFontSize     float32 = 24.0
+)
+
+func ClampFontSize(v float32) float32 {
+	if v == 0 {
+		return DefaultFontSize
+	}
+	if v < MinFontSize {
+		return MinFontSize
+	}
+	if v > MaxFontSize {
+		return MaxFontSize
+	}
+	return v
+}
+
+func (s *Store) prefsPath() string {
+	return filepath.Join(s.Dir, ".prefs.json")
+}
+
+func (s *Store) LoadPrefs() Prefs {
+	p := Prefs{FontSize: DefaultFontSize}
+	b, err := os.ReadFile(s.prefsPath())
+	if err != nil {
+		return p
+	}
+	_ = json.Unmarshal(b, &p)
+	p.FontSize = ClampFontSize(p.FontSize)
+	return p
+}
+
+func (s *Store) SavePrefs(p Prefs) error {
+	p.FontSize = ClampFontSize(p.FontSize)
+	return s.withFileLock(func() error {
+		b, err := json.MarshalIndent(p, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(s.prefsPath(), append(b, '\n'), 0o644)
+	})
 }
 
 var (
@@ -389,7 +439,7 @@ func (s *Store) ensureGitInit() {
 	cmd := exec.Command("git", "init", "-q")
 	cmd.Dir = s.Dir
 	_ = cmd.Run()
-	_ = os.WriteFile(filepath.Join(s.Dir, ".gitignore"), []byte(".lock\n.tmp-*.md\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(s.Dir, ".gitignore"), []byte(".lock\n.tmp-*.md\n.prefs.json\n"), 0o644)
 }
 
 func (s *Store) GitCommit(msg string) error {

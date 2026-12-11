@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
+
+	"github.com/wangshi/scratchpad/internal/store"
 )
 
 var (
@@ -594,7 +596,11 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 	}
 
 	popW := float32(172)
-	popH := float32(len(items))*30 + 12
+	extraH := float32(0)
+	if pop == popupHeading {
+		extraH = 38
+	}
+	popH := float32(len(items))*30 + 12 + extraH
 	if leftOffset < 16 {
 		leftOffset = 16
 	}
@@ -641,6 +647,62 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 							ui.Text(c, item.Title).FontSize(12.5).TextColor(pal.textPrimary)
 							ui.Spacer(c)
 							ui.Text(c, item.Shortcut).FontSize(10.5).TextColor(pal.textSubtle)
+						})
+				}
+
+				if pop == popupHeading {
+					a.mu.Lock()
+					fs := a.fontSize
+					a.mu.Unlock()
+					if fs == 0 {
+						fs = store.DefaultFontSize
+					}
+					ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+					ui.Row(c).
+						FillWidth().
+						Height(30).
+						Padding(2, 6, 0, 6).
+						Gap(4).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, "字号").FontSize(11.5).TextColor(pal.textMuted)
+							ui.Spacer(c)
+							ui.Row(c).
+								Width(24).
+								Height(22).
+								Radius(6).
+								Background(pal.pillHoverBg).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								OnClick(func() {
+									a.adjustFontSize(-1)
+								}).
+								Children(func() {
+									ui.Text(c, "A-").FontSize(11).FontWeight(600).TextColor(pal.textPrimary)
+								})
+							ui.Row(c).
+								Padding(2, 5).
+								Radius(5).
+								AlignItems(ui.Center).
+								OnClick(func() {
+									a.setFontSize(store.DefaultFontSize)
+								}).
+								Children(func() {
+									ui.Textf(c, "%.0f", fs).FontSize(11.5).FontWeight(600).TextColor(pal.textPrimary)
+								})
+							ui.Row(c).
+								Width(24).
+								Height(22).
+								Radius(6).
+								Background(pal.pillHoverBg).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								OnClick(func() {
+									a.adjustFontSize(1)
+								}).
+								Children(func() {
+									ui.Text(c, "A+").FontSize(11).FontWeight(600).TextColor(pal.textPrimary)
+								})
 						})
 				}
 			})

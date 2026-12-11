@@ -35,6 +35,7 @@ type scratchApp struct {
 	metas       []store.NoteMeta
 	activeNote  string
 	gen         uint64
+	fontSize    float32
 	pinned      bool
 	dirty       bool
 	lastVersion uint64
@@ -63,9 +64,11 @@ type scratchApp struct {
 }
 
 func Run(s *store.Store) error {
+	prefs := s.LoadPrefs()
 	a := &scratchApp{
 		store:          s,
 		activeNote:     store.DefaultNote,
+		fontSize:       prefs.FontSize,
 		pinned:         true,
 		slashDismissed: -1,
 		stopWatch:      make(chan struct{}),
@@ -274,7 +277,11 @@ func (a *scratchApp) render(c *ui.Context) {
 	active := a.activeNote
 	pinned := a.pinned
 	switcherOpen := a.switcherOpen
+	bodyFontSize := a.fontSize
 	a.mu.Unlock()
+	if bodyFontSize == 0 {
+		bodyFontSize = store.DefaultFontSize
+	}
 
 	txt := a.doc.Text()
 	ver := a.doc.Version()
@@ -437,7 +444,6 @@ func (a *scratchApp) render(c *ui.Context) {
 
 			// Freeform Markdown WYSIWYG canvas inside full-width Scroll so scrollbar stays at window right edge
 			var edRect ui.Rect
-			const bodyFontSize = float32(14.0)
 			const bodyLineHeight = float32(1.44)
 			_, winH := c.Size()
 			minEdH := winH - 116
@@ -574,9 +580,10 @@ func (a *scratchApp) parseMarkdownWithAssets(md string) richtext.Text {
 
 func paintRaycastMarkers(p *ui.Painter, r ui.Rect, doc *richtext.Document, txt richtext.Text, pal palette, fontSize, lineHeight float32) {
 	indent := fontSize * pal.richTheme.Indent
-	box := float32(14.5)
-	radius := float32(5.5)
-	bulletSize := float32(5.0) // 10x10 px at 2x Retina, matching Raycast Notes bullet diameter
+	scale := fontSize / store.DefaultFontSize
+	box := float32(14.5) * scale
+	radius := float32(5.5) * scale
+	bulletSize := float32(5.0) * scale
 	firstLineH := fontSize * lineHeight
 
 	for _, pb := range doc.VisibleParagraphs() {
@@ -715,6 +722,15 @@ func (a *scratchApp) handleShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(mod, ui.KeyO, func() {
 		a.toggleSwitcher()
 	})
+	c.OnWindowShortcut(mod, ui.KeyEqual, func() {
+		a.adjustFontSize(1)
+	})
+	c.OnWindowShortcut(mod, ui.KeyMinus, func() {
+		a.adjustFontSize(-1)
+	})
+	c.OnWindowShortcut(mod|ui.Shift, ui.Key0, func() {
+		a.setFontSize(store.DefaultFontSize)
+	})
 	if switcherOpen {
 		return
 	}
@@ -743,6 +759,33 @@ func (a *scratchApp) hideWindow() {
 	a.flushNow("autosave")
 	if a.win != nil {
 		a.win.Hide()
+	}
+}
+
+func (a *scratchApp) adjustFontSize(delta float32) {
+	a.mu.Lock()
+	cur := a.fontSize
+	if cur == 0 {
+		cur = store.DefaultFontSize
+	}
+	a.mu.Unlock()
+	a.setFontSize(cur + delta)
+}
+
+func (a *scratchApp) setFontSize(size float32) {
+	clamped := store.ClampFontSize(size)
+	a.mu.Lock()
+	if a.fontSize == clamped {
+		a.mu.Unlock()
+		return
+	}
+	a.fontSize = clamped
+	a.mu.Unlock()
+	go func() {
+		_ = a.store.SavePrefs(store.Prefs{FontSize: clamped})
+	}()
+	if a.win != nil {
+		a.win.Invalidate()
 	}
 }
 
