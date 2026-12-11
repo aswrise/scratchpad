@@ -331,3 +331,66 @@ func TestE2E_HeadingToggle_PressAgainReturnsToBody(t *testing.T) {
 		t.Fatalf("second toggleHeading(3) should reset to body: got %d, want 0", got)
 	}
 }
+
+func TestE2E_SelectionColorHighlight_AndMarkdownRoundTrip(t *testing.T) {
+	a := newTestApp(t)
+	a.doc.SetText(richtext.NewText("普通文本 重点高亮 尾部"))
+	// Select "重点高亮" (runes 5..9)
+	a.doc.SetSelection(5, 9)
+
+	redText := ui.Hex("#D44C47")
+	yellowBg := ui.Hex("#FBF3DB")
+	a.applySelectionTextColor(redText, "red")
+	a.applySelectionBackground(yellowBg, "yellow")
+	a.doc.ToggleBold()
+	a.doc.ToggleUnderline()
+
+	attrs := a.selectionAttributes()
+	if !colorApproxEqual(attrs.Color, redText) {
+		t.Fatalf("expected red text color, got %+v", attrs.Color)
+	}
+	if !colorApproxEqual(attrs.Background, yellowBg) {
+		t.Fatalf("expected yellow background, got %+v", attrs.Background)
+	}
+	if !attrs.Bold() || !attrs.Underline {
+		t.Fatalf("expected bold + underline preserved with color/bg, got %+v", attrs)
+	}
+	if a.recentSwatch.key != "yellow" || !a.recentSwatch.isBg {
+		t.Fatalf("expected recent swatch to track yellow bg, got %+v", a.recentSwatch)
+	}
+
+	// Serialize to Markdown and reload losslessly
+	md := serializeNoteMarkdown(a.doc.Text())
+	if !strings.Contains(md, `<span style="color:#D44C47;background-color:#FBF3DB">`) {
+		t.Fatalf("expected standard span style in markdown, got %q", md)
+	}
+	reloaded := a.parseMarkdownWithAssets(md)
+	a.doc.SetText(reloaded)
+	a.doc.SetSelection(5, 9)
+	attrs2 := a.selectionAttributes()
+	if !colorApproxEqual(attrs2.Color, redText) || !colorApproxEqual(attrs2.Background, yellowBg) || !attrs2.Bold() || !attrs2.Underline {
+		t.Fatalf("color/bg/bold/underline lost after markdown round-trip: %+v (md=%q)", attrs2, md)
+	}
+	// Second round-trip must be byte-identical
+	if md2 := serializeNoteMarkdown(reloaded); md2 != md {
+		t.Fatalf("color markdown round-trip not idempotent:\nfirst:  %q\nsecond: %q", md, md2)
+	}
+
+	// Headless render across all 4 floating selection menu views (main, color, block, link)
+	a.selMenuOpen = true
+	a.selLastAnchor, a.selLastCaret = 5, 9
+	for _, v := range []selMenuView{selViewMain, selViewColor, selViewBlock, selViewLink} {
+		a.selMenuView = v
+		img := ui.Render(a.render, 480, 560, 2)
+		if img == nil || img.Bounds().Dx() == 0 {
+			t.Fatalf("selection menu view %d failed headless render", v)
+		}
+	}
+
+	// Clear formatting removes color, background, bold, underline
+	a.clearSelectionFormatting()
+	cleared := a.selectionAttributes()
+	if cleared.Color.A != 0 || cleared.Background.A != 0 || cleared.Bold() || cleared.Underline {
+		t.Fatalf("clearSelectionFormatting did not clear all inline styles: %+v", cleared)
+	}
+}

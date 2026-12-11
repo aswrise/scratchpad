@@ -64,10 +64,19 @@ type scratchApp struct {
 	renamingTitle  bool
 	renameDraft    string
 	renameHadFocus bool
-	toolbarOpen    bool
-	toolbarPop     toolbarPopup
-	linkInput      string
-	saveTimer      *time.Timer
+	toolbarOpen      bool
+	toolbarPop       toolbarPopup
+	linkInput        string
+	selMenuOpen      bool
+	selMenuDismissed bool
+	selMenuView      selMenuView
+	selLastAnchor    int
+	selLastCaret     int
+	selChangedAt     time.Time
+	selTimer         *time.Timer
+	selLinkInput     string
+	recentSwatch     recentSwatch
+	saveTimer        *time.Timer
 	gitTimer       *time.Timer
 	watcher        *fsnotify.Watcher
 	stopWatch      chan struct{}
@@ -583,6 +592,9 @@ func (a *scratchApp) render(c *ui.Context) {
 
 			a.renderFooter(c, pal, capsuleBg, capsuleShadow, charCount, doneTasks, totalTasks)
 			a.renderSlashOverlay(c, pal, slash, edRect)
+			if !switcherOpen && !slash.Active && !renamingTitle {
+				a.renderSelectionMenuOverlay(c, pal, edRect)
+			}
 		})
 
 	a.renderToolbarPopupOverlay(c, pal)
@@ -730,6 +742,12 @@ func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 				return true
 			}
 		}
+	}
+
+	// Pressing Escape dismisses the floating selection menu without losing text.
+	if key == ui.KeyEscape && mods == 0 && a.selMenuOpen {
+		a.dismissSelectionMenu()
+		return true
 	}
 
 	// Cmd+V (macOS) / Ctrl+V (Windows/Linux): paste clipboard image at caret if present.
