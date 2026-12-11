@@ -346,6 +346,38 @@ func (s *Store) DeleteNote(name string) error {
 	return nil
 }
 
+// RestoreNote recovers a previously deleted note from local Git history.
+func (s *Store) RestoreNote(name string) error {
+	clean := SanitizeName(name)
+	file := clean + ".md"
+	if s.Exists(clean) {
+		return fmt.Errorf("note %q already exists", clean)
+	}
+	if err := s.withFileLock(func() error {
+		// Find the commit that deleted the file, then check out its parent version.
+		cmd := exec.Command("git", "log", "-n", "1", "--diff-filter=D", "--format=%H", "--", file)
+		cmd.Dir = s.Dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("git log: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		delCommit := strings.TrimSpace(string(out))
+		if delCommit == "" {
+			return fmt.Errorf("no deleted history found for %q", clean)
+		}
+		co := exec.Command("git", "checkout", delCommit+"^", "--", file)
+		co.Dir = s.Dir
+		if out, err := co.CombinedOutput(); err != nil {
+			return fmt.Errorf("git checkout: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	_ = s.GitCommit("note: restore " + clean)
+	return nil
+}
+
 func HashContent(content string) [32]byte {
 	return sha256.Sum256([]byte(content))
 }

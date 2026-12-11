@@ -23,6 +23,7 @@ func (a *scratchApp) openSwitcher() {
 	a.switcherOpen = true
 	a.switcherQuery = ""
 	a.switcherIdx = 0
+	a.confirmDelete = ""
 	a.toolbarPop = popupNone
 	a.mu.Unlock()
 	if a.win != nil {
@@ -35,6 +36,7 @@ func (a *scratchApp) closeSwitcher() {
 	a.switcherOpen = false
 	a.switcherQuery = ""
 	a.switcherIdx = 0
+	a.confirmDelete = ""
 	a.mu.Unlock()
 	if a.win != nil {
 		a.win.Invalidate()
@@ -333,24 +335,65 @@ func (a *scratchApp) renderSwitcherOverlay(c *ui.Context, pal palette) {
 											}
 										})
 
-										// Right: Delete note trash icon
+										// Right: Delete note with inline two-step confirmation
 										if canDelete {
-											ui.Row(c).
-												Width(26).
-												Height(26).
-												Radius(6).
-												AlignItems(ui.Center).
-												Justify(ui.Center).
-												OnClick(func() {
-													a.deleteNote(m.Name)
-													a.refreshMetas()
-													if a.win != nil {
-														a.win.Invalidate()
-													}
-												}).
-												Children(func() {
-													ui.Icon(c, iconTrash).FontSize(12).TextColor(pal.textMuted)
-												})
+											a.mu.Lock()
+											confirming := a.confirmDelete == m.Name
+											a.mu.Unlock()
+											if confirming {
+												ui.Row(c).
+													Padding(4, 8).
+													Radius(6).
+													Background(pal.accent).
+													AlignItems(ui.Center).
+													OnClick(func() {
+														a.mu.Lock()
+														a.confirmDelete = ""
+														a.mu.Unlock()
+														a.deleteNote(m.Name)
+														a.refreshMetas()
+														if a.win != nil {
+															a.win.Invalidate()
+														}
+													}).
+													Children(func() {
+														ui.Text(c, "确认删除").FontSize(11).FontWeight(600).TextColor(ui.RGB(255, 255, 255))
+													})
+												ui.Row(c).
+													Padding(4, 6).
+													Radius(6).
+													Background(pal.pillHoverBg).
+													AlignItems(ui.Center).
+													OnClick(func() {
+														a.mu.Lock()
+														a.confirmDelete = ""
+														a.mu.Unlock()
+														if a.win != nil {
+															a.win.Invalidate()
+														}
+													}).
+													Children(func() {
+														ui.Text(c, "取消").FontSize(11).TextColor(pal.textMuted)
+													})
+											} else {
+												ui.Row(c).
+													Width(26).
+													Height(26).
+													Radius(6).
+													AlignItems(ui.Center).
+													Justify(ui.Center).
+													OnClick(func() {
+														a.mu.Lock()
+														a.confirmDelete = m.Name
+														a.mu.Unlock()
+														if a.win != nil {
+															a.win.Invalidate()
+														}
+													}).
+													Children(func() {
+														ui.Icon(c, iconTrash).FontSize(12).TextColor(pal.textMuted)
+													})
+											}
 										}
 									})
 								}

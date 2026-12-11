@@ -199,6 +199,17 @@ func Run(s *store.Store, args []string) error {
 		fmt.Printf("cleared %d completed task(s)\n", removed)
 		return nil
 
+	case "restore":
+		if len(rest) == 0 {
+			return fmt.Errorf("usage: scratchpad restore <name>")
+		}
+		name := store.SanitizeName(rest[0])
+		if err := s.RestoreNote(name); err != nil {
+			return err
+		}
+		fmt.Printf("restored: %s\n", s.NotePath(name))
+		return nil
+
 	case "history", "log":
 		n := 15
 		if len(rest) > 0 {
@@ -260,6 +271,7 @@ Usage:
   scratchpad done [-n note] <index>  Mark task #index done with strikethrough
   scratchpad undone [-n note] <idx>  Uncheck task #index
   scratchpad clear-done [-n note]    Remove completed tasks
+  scratchpad restore <name>          Restore a deleted note from Git history
   scratchpad history [n]             Show git snapshot log
   scratchpad path [note]             Print local .md file path
   scratchpad mcp                     Start stdio MCP server

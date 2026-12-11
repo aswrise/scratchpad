@@ -52,6 +52,7 @@ type scratchApp struct {
 	switcherOpen   bool
 	switcherQuery  string
 	switcherIdx    int
+	confirmDelete  string
 	toolbarOpen    bool
 	toolbarPop     toolbarPopup
 	linkInput      string

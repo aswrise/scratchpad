@@ -120,4 +120,13 @@ func TestNoteMetasPinningAndDeleteGuard(t *testing.T) {
 	if !strings.Contains(logOut, "note: delete beta") {
 		t.Fatalf("expected delete commit in git log: %s", logOut)
 	}
+
+	// Restore beta from Git history -> recovers exact content
+	if err := s.RestoreNote("beta"); err != nil {
+		t.Fatalf("RestoreNote beta: %v", err)
+	}
+	restored, err := s.Read("beta")
+	if err != nil || !strings.Contains(restored, "# beta") {
+		t.Fatalf("expected restored beta content, got %q (err=%v)", restored, err)
+	}
 }
