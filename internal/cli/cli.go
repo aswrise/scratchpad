@@ -210,6 +210,17 @@ func Run(s *store.Store, args []string) error {
 		fmt.Println(s.NotePath(renamed))
 		return nil
 
+	case "delete", "rm":
+		if len(rest) == 0 {
+			return fmt.Errorf("usage: scratchpad delete <name>")
+		}
+		name := store.SanitizeName(rest[0])
+		if err := s.DeleteNote(name); err != nil {
+			return err
+		}
+		fmt.Printf("deleted: %s (recoverable via 'scratchpad restore %s')\n", name, name)
+		return nil
+
 	case "restore":
 		if len(rest) == 0 {
 			return fmt.Errorf("usage: scratchpad restore <name>")
@@ -275,6 +286,7 @@ Usage:
   scratchpad notes                   List all notes
   scratchpad new <name>              Create a new note
   scratchpad rename <old> <new>      Rename a note
+  scratchpad delete <name>           Delete a note (Git backup first)
   scratchpad read [note]             Print note content (default: inbox)
   scratchpad write [-n note] [text]  Overwrite note (arg or stdin)
   scratchpad append [-n note] <text> Append a line to note
