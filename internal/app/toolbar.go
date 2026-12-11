@@ -506,23 +506,23 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 	case popupHeading:
 		leftOffset = winW - 320
 		items = []popItem{
-			{"T", "正文", "⌘0", func() { a.resetParagraphToBody() }},
-			{"H1", "一级标题", "⌘1", func() { a.doc.SetHeading(1) }},
-			{"H2", "二级标题", "⌘2", func() { a.doc.SetHeading(2) }},
-			{"H3", "三级标题", "⌘3", func() { a.doc.SetHeading(3) }},
+			{"T", "正文", modShortcut("0"), func() { a.resetParagraphToBody() }},
+			{"H1", "一级标题", modShortcut("1"), func() { a.doc.SetHeading(1) }},
+			{"H2", "二级标题", modShortcut("2"), func() { a.doc.SetHeading(2) }},
+			{"H3", "三级标题", modShortcut("3"), func() { a.doc.SetHeading(3) }},
 		}
 	case popupInline:
 		leftOffset = winW - 280
 		items = []popItem{
-			{"B", "粗体", "⌘B", func() { a.doc.ToggleBold() }},
-			{"I", "斜体", "⌘I", func() { a.doc.ToggleItalic() }},
-			{"U", "下划线", "⌘U", func() { a.doc.ToggleUnderline() }},
+			{"B", "粗体", modShortcut("B"), func() { a.doc.ToggleBold() }},
+			{"I", "斜体", modShortcut("I"), func() { a.doc.ToggleItalic() }},
+			{"U", "下划线", modShortcut("U"), func() { a.doc.ToggleUnderline() }},
 			{"S", "删除线", "~~", func() { a.doc.ToggleStrikethrough() }},
 		}
 	case popupList:
 		leftOffset = winW - 220
 		items = []popItem{
-			{"☑", "待办清单", "⌘↵", func() { a.doc.ToggleList(richtext.Tasks) }},
+			{"☑", "待办清单", modShortcut("↵"), func() { a.doc.ToggleList(richtext.Tasks) }},
 			{"•", "无序列表", "-", func() { a.doc.ToggleList(richtext.Bullets) }},
 			{"1.", "有序列表", "1.", func() { a.doc.ToggleList(richtext.Numbers) }},
 		}

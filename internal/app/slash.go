@@ -514,7 +514,11 @@ func (a *scratchApp) renderSlashOverlay(c *ui.Context, pal palette, m slashMatch
 										ui.Spacer(c)
 
 										if cmd.Shortcut != "" {
-											ui.Text(c, cmd.Shortcut).
+											sc := cmd.Shortcut
+											if strings.HasPrefix(sc, "⌘") {
+												sc = modShortcut(strings.TrimPrefix(sc, "⌘"))
+											}
+											ui.Text(c, sc).
 												FontSize(10.5).
 												TextColor(pal.textSubtle)
 										}

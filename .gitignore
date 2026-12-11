@@ -1,4 +1,6 @@
 /scratchpad
+/dist/
 *.app
+*.exe
 .DS_Store
 .claude/

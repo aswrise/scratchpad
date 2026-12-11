@@ -101,18 +101,18 @@ func TestE2E_CmdEnter_TogglesTaskCheck(t *testing.T) {
 	}
 
 	a.doc.SetSelection(task2Start+1, task2Start+1)
-	if handled := a.handleEditorKey(ui.KeyEnter, ui.Super); !handled {
-		t.Fatalf("expected Cmd+Enter to be handled")
+	if handled := a.handleEditorKey(ui.KeyEnter, primaryMod()); !handled {
+		t.Fatalf("expected Cmd/Ctrl+Enter to be handled")
 	}
 
 	txt = a.doc.Text()
 	total, done = countDocTasks(txt)
 	if total != 2 || done != 1 {
-		t.Fatalf("expected Cmd+Enter on task2 to check it (2/1), got %d/%d", total, done)
+		t.Fatalf("expected Cmd/Ctrl+Enter on task2 to check it (2/1), got %d/%d", total, done)
 	}
 
-	// Second Cmd+Enter unchecks it
-	a.handleEditorKey(ui.KeyEnter, ui.Super)
+	// Second Cmd/Ctrl+Enter unchecks it
+	a.handleEditorKey(ui.KeyEnter, primaryMod())
 	total, done = countDocTasks(a.doc.Text())
 	if total != 2 || done != 0 {
 		t.Fatalf("expected second Cmd+Enter to uncheck task2 (2/0), got %d/%d", total, done)
@@ -221,10 +221,10 @@ func TestE2E_ToolbarLinkAndHeadlessRenderAllStates(t *testing.T) {
 		t.Fatalf("expected bare host normalized, got %q", got)
 	}
 
-	// Cmd+Enter while slash menu is active must toggle task, NOT execute slash command
+	// Cmd/Ctrl+Enter while slash menu is active must toggle task, NOT execute slash command
 	a.doc.SetText(richtext.NewText("/h3"))
 	a.doc.SetSelection(3, 3)
-	a.handleEditorKey(ui.KeyEnter, ui.Super)
+	a.handleEditorKey(ui.KeyEnter, primaryMod())
 	if st := a.doc.Text().ParagraphStyleAt(0); st.Heading != 0 || st.List != richtext.Tasks {
 		t.Fatalf("Cmd+Enter with slash active should toggle task, got %+v", st)
 	}

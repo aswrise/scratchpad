@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -599,6 +600,20 @@ func countDocTasks(t richtext.Text) (total, done int) {
 	return total, done
 }
 
+func primaryMod() ui.Modifiers {
+	if runtime.GOOS == "darwin" {
+		return ui.Super
+	}
+	return ui.Ctrl
+}
+
+func modShortcut(key string) string {
+	if runtime.GOOS == "darwin" {
+		return "⌘" + key
+	}
+	return "Ctrl+" + key
+}
+
 func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 	if mods == 0 {
 		if m := a.detectSlash(); m.Active {
@@ -628,8 +643,8 @@ func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 		}
 	}
 
-	// Cmd+Enter: check/uncheck current task (or turn non-task line into a task) without inserting a newline.
-	if key == ui.KeyEnter && mods == ui.Super {
+	// Cmd+Enter (macOS) / Ctrl+Enter (Windows/Linux): check/uncheck current task.
+	if key == ui.KeyEnter && mods == primaryMod() {
 		a.toggleCurrentParagraphTask()
 		return true
 	}
@@ -654,38 +669,39 @@ func (a *scratchApp) handleShortcuts(c *ui.Context) {
 	a.mu.Lock()
 	switcherOpen := a.switcherOpen
 	a.mu.Unlock()
+	mod := primaryMod()
 
-	c.OnWindowShortcut(ui.Super, ui.KeyP, func() {
+	c.OnWindowShortcut(mod, ui.KeyP, func() {
 		a.togglePin()
 	})
-	c.OnWindowShortcut(ui.Super, ui.KeyW, func() {
+	c.OnWindowShortcut(mod, ui.KeyW, func() {
 		a.hideWindow()
 	})
-	c.OnWindowShortcut(ui.Super, ui.KeyK, func() {
+	c.OnWindowShortcut(mod, ui.KeyK, func() {
 		a.toggleSwitcher()
 	})
-	c.OnWindowShortcut(ui.Super, ui.KeyO, func() {
+	c.OnWindowShortcut(mod, ui.KeyO, func() {
 		a.toggleSwitcher()
 	})
 	if switcherOpen {
 		return
 	}
-	c.OnWindowShortcut(ui.Super, ui.KeyN, func() {
+	c.OnWindowShortcut(mod, ui.KeyN, func() {
 		a.createQuickNote()
 	})
-	c.OnWindowShortcut(ui.Super, ui.Key0, func() {
+	c.OnWindowShortcut(mod, ui.Key0, func() {
 		a.resetParagraphToBody()
 		a.checkDocEdited()
 	})
-	c.OnWindowShortcut(ui.Super, ui.Key1, func() {
+	c.OnWindowShortcut(mod, ui.Key1, func() {
 		a.doc.SetHeading(1)
 		a.checkDocEdited()
 	})
-	c.OnWindowShortcut(ui.Super, ui.Key2, func() {
+	c.OnWindowShortcut(mod, ui.Key2, func() {
 		a.doc.SetHeading(2)
 		a.checkDocEdited()
 	})
-	c.OnWindowShortcut(ui.Super, ui.Key3, func() {
+	c.OnWindowShortcut(mod, ui.Key3, func() {
 		a.doc.SetHeading(3)
 		a.checkDocEdited()
 	})
