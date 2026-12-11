@@ -22,11 +22,10 @@ func newTestApp(t *testing.T) *scratchApp {
 		t.Fatalf("store.Open: %v", err)
 	}
 	a := &scratchApp{
-		store:          s,
-		activeNote:     store.DefaultNote,
-		pinned:         true,
-		slashDismissed: -1,
-		stopWatch:      make(chan struct{}),
+		store:      s,
+		activeNote: store.DefaultNote,
+		pinned:     true,
+		stopWatch:  make(chan struct{}),
 	}
 	a.notes, _ = s.ListNotes()
 	a.metas, _ = s.ListNoteMetas()
@@ -37,6 +36,7 @@ func newTestApp(t *testing.T) *scratchApp {
 	a.lastHash = store.HashContent(initial)
 	a.doc = richtext.NewDocument(richtext.ParseMarkdown(initial))
 	a.lastVersion = a.doc.Version()
+	a.slashLastDocVer = a.lastVersion
 	return a
 }
 
@@ -125,9 +125,23 @@ func TestE2E_CmdEnter_TogglesTaskCheck(t *testing.T) {
 
 func TestE2E_SlashCommand_AndHeadingReset(t *testing.T) {
 	a := newTestApp(t)
-	a.doc.SetText(richtext.NewText("/h3"))
-	a.doc.SetSelection(3, 3)
 
+	// Clicking onto an existing '/' line (without typing) must NOT open the slash menu.
+	a.doc.SetText(richtext.NewText("/"))
+	a.slashLastDocVer = a.doc.Version()
+	a.doc.SetSelection(1, 1)
+	if m := a.detectSlash(); m.Active {
+		t.Fatalf("clicking onto existing '/' must not trigger slash menu, got %+v", m)
+	}
+
+	// Actively typing '/' opens the menu, then typing 'h3' filters to H3.
+	a.doc.SetText(richtext.NewText(""))
+	a.slashLastDocVer = a.doc.Version()
+	a.doc.InsertText("/")
+	if m := a.detectSlash(); !m.Active {
+		t.Fatalf("typing '/' must activate slash menu")
+	}
+	a.doc.InsertText("h3")
 	m := a.detectSlash()
 	if !m.Active || len(m.Items) == 0 || m.Items[0].ID != "h3" {
 		t.Fatalf("expected /h3 slash match, got %+v", m)
@@ -158,9 +172,11 @@ func TestE2E_SlashCommand_AndHeadingReset(t *testing.T) {
 	// Slash /date inserts today's date
 	end := a.doc.Text().Len()
 	a.doc.SetSelection(end, end)
-	a.doc.InsertText(" /date")
-	end = a.doc.Text().Len()
-	a.doc.SetSelection(end, end)
+	a.doc.InsertText(" ")
+	a.slashLastDocVer = a.doc.Version()
+	a.doc.InsertText("/")
+	a.detectSlash()
+	a.doc.InsertText("date")
 	md := a.detectSlash()
 	if !md.Active || md.Items[0].ID != "date" {
 		t.Fatalf("expected /date match, got %+v", md)
@@ -189,8 +205,9 @@ func TestE2E_ToolbarLinkAndHeadlessRenderAllStates(t *testing.T) {
 	}{
 		{"default", func() { a.switcherOpen = false; a.toolbarOpen = false; a.toolbarPop = popupNone }},
 		{"slash_menu", func() {
-			a.doc.SetText(richtext.NewText("/"))
-			a.doc.SetSelection(1, 1)
+			a.doc.SetText(richtext.NewText(""))
+			a.slashLastDocVer = a.doc.Version()
+			a.doc.InsertText("/")
 		}},
 		{"switcher_open", func() {
 			a.switcherOpen = true

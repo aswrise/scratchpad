@@ -47,10 +47,13 @@ type scratchApp struct {
 	cachedTotal    int
 	cachedDone     int
 	cachedChars    int
-	focusEditor    bool
-	slashIdx       int
-	slashDismissed int
-	switcherOpen   bool
+	focusEditor      bool
+	slashActive      bool
+	slashStart       int
+	slashIdx         int
+	slashScrollToSel bool
+	slashLastDocVer  uint64
+	switcherOpen     bool
 	switcherQuery  string
 	switcherIdx    int
 	confirmDelete  string
@@ -69,12 +72,11 @@ type scratchApp struct {
 func Run(s *store.Store) error {
 	prefs := s.LoadPrefs()
 	a := &scratchApp{
-		store:          s,
-		activeNote:     store.DefaultNote,
-		fontSize:       prefs.FontSize,
-		pinned:         true,
-		slashDismissed: -1,
-		stopWatch:      make(chan struct{}),
+		store:      s,
+		activeNote: store.DefaultNote,
+		fontSize:   prefs.FontSize,
+		pinned:     true,
+		stopWatch:  make(chan struct{}),
 	}
 
 	notes, err := s.ListNotes()
@@ -93,6 +95,7 @@ func Run(s *store.Store) error {
 	a.lastHash = store.HashContent(initial)
 	a.doc = richtext.NewDocument(a.parseMarkdownWithAssets(initial))
 	a.lastVersion = a.doc.Version()
+	a.slashLastDocVer = a.lastVersion
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
@@ -732,12 +735,14 @@ func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 			switch key {
 			case ui.KeyDown:
 				a.slashIdx = (a.slashIdx + 1) % len(m.Items)
+				a.slashScrollToSel = true
 				if a.win != nil {
 					a.win.Invalidate()
 				}
 				return true
 			case ui.KeyUp:
 				a.slashIdx = (a.slashIdx - 1 + len(m.Items)) % len(m.Items)
+				a.slashScrollToSel = true
 				if a.win != nil {
 					a.win.Invalidate()
 				}
@@ -746,7 +751,7 @@ func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 				a.executeSlash(m, a.slashIdx)
 				return true
 			case ui.KeyEscape:
-				a.slashDismissed = m.Start
+				a.closeSlash()
 				if a.win != nil {
 					a.win.Invalidate()
 				}
@@ -995,6 +1000,8 @@ func (a *scratchApp) switchNote(name string) {
 	a.doc.SetText(a.parseMarkdownWithAssets(content))
 	a.mu.Lock()
 	a.lastVersion = a.doc.Version()
+	a.slashLastDocVer = a.lastVersion
+	a.slashActive = false
 	a.dirty = false
 	a.mu.Unlock()
 
@@ -1267,6 +1274,8 @@ func (a *scratchApp) handleExternalChange(noteName string) {
 			a.mu.Lock()
 			a.lastHash = newHash
 			a.lastVersion = a.doc.Version()
+			a.slashLastDocVer = a.lastVersion
+			a.slashActive = false
 			a.dirty = false
 			a.mu.Unlock()
 		})

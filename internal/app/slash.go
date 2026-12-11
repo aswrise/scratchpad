@@ -237,63 +237,87 @@ type slashMatch struct {
 	Items  []slashCommand
 }
 
+func (a *scratchApp) closeSlash() {
+	a.slashActive = false
+	a.slashStart = 0
+	a.slashIdx = 0
+	a.slashScrollToSel = false
+}
+
+// detectSlash only activates when the user actively types '/' (doc.Version() advances).
+// Clicking or moving the caret onto an existing '/' never opens the menu.
 func (a *scratchApp) detectSlash() slashMatch {
+	ver := a.doc.Version()
+	typed := ver != a.slashLastDocVer
+	a.slashLastDocVer = ver
+
 	anchor, caret := a.doc.Selection()
 	if anchor != caret || caret <= 0 {
-		a.slashDismissed = -1
+		a.closeSlash()
 		return slashMatch{}
 	}
+
 	txt := a.doc.Text()
 	paraStart, _ := txt.ParagraphRange(caret)
 	if caret <= paraStart {
-		a.slashDismissed = -1
+		a.closeSlash()
 		return slashMatch{}
 	}
 
-	// Use String() rather than PlainText() so inline attachment runes (U+FFFC) keep 1:1 rune offsets.
-	prefix := txt.Slice(paraStart, caret).String()
-	runes := []rune(prefix)
-	slashPos := -1
-	for i := len(runes) - 1; i >= 0; i-- {
-		r := runes[i]
-		if r == '/' {
-			if i == 0 || unicode.IsSpace(runes[i-1]) {
-				slashPos = i
-			}
-			break
+	// Open slash menu only when the user actively typed '/' at line start or after whitespace.
+	if !a.slashActive {
+		if !typed {
+			return slashMatch{}
 		}
+		prefix := txt.Slice(paraStart, caret).String()
+		runes := []rune(prefix)
+		n := len(runes)
+		if n == 0 || runes[n-1] != '/' {
+			return slashMatch{}
+		}
+		if n > 1 && !unicode.IsSpace(runes[n-2]) {
+			return slashMatch{}
+		}
+		a.slashActive = true
+		a.slashStart = caret - 1
+		a.slashIdx = 0
+		a.slashScrollToSel = false
+	}
+
+	// Validate the active slash session stays anchored to the same '/' in the same paragraph.
+	if a.slashStart < paraStart || caret <= a.slashStart {
+		a.closeSlash()
+		return slashMatch{}
+	}
+	seg := txt.Slice(a.slashStart, caret).String()
+	segRunes := []rune(seg)
+	if len(segRunes) == 0 || segRunes[0] != '/' {
+		a.closeSlash()
+		return slashMatch{}
+	}
+	queryRunes := segRunes[1:]
+	if len(queryRunes) > 20 {
+		a.closeSlash()
+		return slashMatch{}
+	}
+	for _, r := range queryRunes {
 		if unicode.IsSpace(r) {
-			break
+			a.closeSlash()
+			return slashMatch{}
 		}
 	}
-	if slashPos < 0 {
-		a.slashDismissed = -1
-		return slashMatch{}
-	}
 
-	query := string(runes[slashPos+1:])
-	if len([]rune(query)) > 20 {
-		return slashMatch{}
-	}
-
-	absStart := paraStart + slashPos
-	if a.slashDismissed == absStart {
-		return slashMatch{}
-	}
-
+	query := string(queryRunes)
 	items := filterSlashCommands(query)
 	if len(items) == 0 {
 		return slashMatch{}
 	}
-	if a.slashIdx >= len(items) {
-		a.slashIdx = 0
-	}
-	if a.slashIdx < 0 {
+	if a.slashIdx >= len(items) || a.slashIdx < 0 {
 		a.slashIdx = 0
 	}
 	return slashMatch{
 		Active: true,
-		Start:  absStart,
+		Start:  a.slashStart,
 		End:    caret,
 		Query:  query,
 		Items:  items,
@@ -325,8 +349,8 @@ func (a *scratchApp) executeSlash(m slashMatch, idx int) {
 		e.Select(m.Start, m.Start)
 	})
 	cmd.Run(a)
-	a.slashIdx = 0
-	a.slashDismissed = -1
+	a.closeSlash()
+	a.slashLastDocVer = a.doc.Version()
 	a.checkDocEdited()
 	if a.win != nil {
 		a.win.Invalidate()
@@ -448,8 +472,11 @@ func (a *scratchApp) renderSlashOverlay(c *ui.Context, pal palette, m slashMatch
 					Fill().
 					KeepScrollbars(true).
 					Children(func() {
+						scrollToSel := a.slashScrollToSel
+						a.slashScrollToSel = false
 						ui.Column(c).
 							FillWidth().
+							Padding(0, 14, 0, 0).
 							Gap(gap).
 							Children(func() {
 								curGroup := ""
@@ -480,12 +507,18 @@ func (a *scratchApp) renderSlashOverlay(c *ui.Context, pal palette, m slashMatch
 										Padding(0, 8).
 										Gap(8).
 										Radius(6).
+										Cursor(ui.CursorPointer).
 										AlignItems(ui.Center).
 										OnClick(func() {
 											a.executeSlash(m, idx)
 										})
 									if selected {
-										row = row.Background(pal.pillActiveBg).ScrollIntoView()
+										row = row.Background(pal.pillActiveBg)
+										if scrollToSel {
+											row = row.ScrollIntoView()
+										}
+									} else if row.Hovered() {
+										row = row.Background(pal.pillHoverBg)
 									}
 									row.Children(func() {
 										badge := ui.Row(c).
