@@ -506,7 +506,7 @@ func (a *scratchApp) render(c *ui.Context) {
 								Placeholder: "Write a note… (type / for commands)",
 								NoScrollbar: true,
 								HideMarker: func(p int, st richtext.ParagraphStyle) bool {
-									return st.List == richtext.Tasks || st.List == richtext.Bullets
+									return st.List == richtext.Tasks || st.List == richtext.Bullets || st.List == richtext.Numbers
 								},
 								Space: func(p int) float32 {
 									if p <= 0 || p >= len(paraStyles) {
@@ -659,13 +659,57 @@ func paintRaycastMarkers(p *ui.Painter, r ui.Rect, doc *richtext.Document, txt r
 	bulletSize := float32(5.0) * scale
 	firstLineH := fontSize * lineHeight
 
+	// Compute 1-based ordered-list numbers per indent level for tabular-figure rendering.
+	var numByPara map[int]int
+	var counts []int
+	paraIdx := 0
+	for _, para := range txt.Paragraphs() {
+		if para.Style.List == richtext.Numbers {
+			lvl := para.Style.Indent
+			for len(counts) <= lvl {
+				counts = append(counts, 0)
+			}
+			counts = counts[:lvl+1]
+			counts[lvl]++
+			if numByPara == nil {
+				numByPara = make(map[int]int)
+			}
+			numByPara[paraIdx] = counts[lvl]
+		} else {
+			counts = counts[:0]
+		}
+		paraIdx++
+	}
+
+	numFont := ui.Font{
+		Family:     "",
+		Size:       fontSize,
+		Weight:     450,
+		Features:   "tnum",
+		LineHeight: lineHeight,
+	}
+
 	for _, pb := range doc.VisibleParagraphs() {
 		st := txt.ParagraphStyleAt(pb.Start)
-		if st.List != richtext.Tasks && st.List != richtext.Bullets {
+		if st.List != richtext.Tasks && st.List != richtext.Bullets && st.List != richtext.Numbers {
 			continue
 		}
 		level := st.Indent + 1
 		x := r.X + indent*float32(level)
+		if st.List == richtext.Numbers {
+			if pb.Top+firstLineH < 0 || pb.Top > r.H {
+				continue
+			}
+			n := numByPara[pb.Index]
+			if n <= 0 {
+				n = 1
+			}
+			layout := ui.ShapeText(fmt.Sprintf("%d.", n), numFont, 0)
+			mw, _ := layout.Size()
+			mx := x - mw - indent*0.28
+			p.TextLayout(layout, mx, r.Y+pb.Top, pal.accent)
+			continue
+		}
 		if st.List == richtext.Bullets {
 			dx := x - indent*0.56 - bulletSize/2
 			dy := r.Y + pb.Top + (firstLineH-bulletSize)/2
