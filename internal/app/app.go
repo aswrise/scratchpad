@@ -684,7 +684,7 @@ func paintRaycastMarkers(p *ui.Painter, r ui.Rect, doc *richtext.Document, txt r
 	numFont := ui.Font{
 		Family:     "",
 		Size:       fontSize,
-		Weight:     450,
+		Weight:     400,
 		Features:   "tnum",
 		LineHeight: lineHeight,
 	}
