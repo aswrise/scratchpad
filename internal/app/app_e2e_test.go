@@ -268,3 +268,13 @@ func TestE2E_InsertImageAtCaretAndReload(t *testing.T) {
 		t.Fatalf("expected reloaded markdown to restore decoded attachment image")
 	}
 }
+
+func TestE2E_TrailingBlankLinesSurviveReload(t *testing.T) {
+	a := newTestApp(t)
+	a.doc.SetText(richtext.NewText("第一行\n\n\n\n"))
+	md := serializeNoteMarkdown(a.doc.Text())
+	reloaded := a.parseMarkdownWithAssets(md)
+	if got, want := reloaded.ParagraphCount(), a.doc.Text().ParagraphCount(); got != want {
+		t.Fatalf("trailing blank lines lost across reload: got %d paragraphs, want %d (md=%q)", got, want, md)
+	}
+}
