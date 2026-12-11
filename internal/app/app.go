@@ -159,6 +159,7 @@ func Run(s *store.Store) error {
 			a.toggleVisibility()
 		})
 
+		a.setupMenu()
 		a.setupTray()
 		a.startWatcher()
 	})
@@ -829,6 +830,100 @@ func (a *scratchApp) toggleVisibility() {
 	} else {
 		a.showAndFocus()
 	}
+}
+
+func (a *scratchApp) setupMenu() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	// Replace MyGo's default View menu (which hijacks Cmd+=, Cmd+-, Cmd+0 for web zoom)
+	// with Scratchpad's own native macOS menu bar bindings.
+	menu := mygo.NewMenu([]*mygo.MenuItem{
+		{
+			Label: "Scratchpad",
+			Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleHide},
+				{Role: mygo.RoleHideOthers},
+				{Role: mygo.RoleUnhide},
+				mygo.Separator(),
+				{Role: mygo.RoleQuit},
+			},
+		},
+		{
+			Label: "Edit",
+			Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleUndo},
+				{Role: mygo.RoleRedo},
+				mygo.Separator(),
+				{Role: mygo.RoleCut},
+				{Role: mygo.RoleCopy},
+				{Role: mygo.RolePaste},
+				{Role: mygo.RoleSelectAll},
+			},
+		},
+		{
+			Label: "View",
+			Submenu: []*mygo.MenuItem{
+				{
+					Label:       "放大字号",
+					Accelerator: "CmdOrCtrl+=",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.adjustFontSize(1)
+					},
+				},
+				{
+					Label:       "缩小字号",
+					Accelerator: "CmdOrCtrl+-",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.adjustFontSize(-1)
+					},
+				},
+				{
+					Label:       "恢复默认字号",
+					Accelerator: "CmdOrCtrl+Shift+0",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.setFontSize(store.DefaultFontSize)
+					},
+				},
+				mygo.Separator(),
+				{
+					Label:       "切换置顶",
+					Accelerator: "CmdOrCtrl+P",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.togglePin()
+					},
+				},
+			},
+		},
+		{
+			Label: "Note",
+			Submenu: []*mygo.MenuItem{
+				{
+					Label:       "新建笔记",
+					Accelerator: "CmdOrCtrl+N",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.createQuickNote()
+					},
+				},
+				{
+					Label:       "切换笔记",
+					Accelerator: "CmdOrCtrl+K",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.toggleSwitcher()
+					},
+				},
+				mygo.Separator(),
+				{
+					Label:       "隐藏窗口",
+					Accelerator: "CmdOrCtrl+W",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.hideWindow()
+					},
+				},
+			},
+		},
+	})
+	mygo.App.SetMenu(menu)
 }
 
 func (a *scratchApp) setupTray() {
