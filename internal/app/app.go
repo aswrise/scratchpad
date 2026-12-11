@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +31,7 @@ var (
 type scratchApp struct {
 	store *store.Store
 	win   *mygo.Window
+	tray  *mygo.Tray
 
 	mu          sync.Mutex
 	ioMu        sync.Mutex
@@ -102,16 +106,10 @@ func Run(s *store.Store) error {
 	}
 
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		if a.win != nil {
-			a.win.Show()
-			a.win.Focus()
-		}
+		a.showAndFocus()
 	})
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
-		if a.win != nil {
-			a.win.Show()
-			a.win.Focus()
-		}
+		a.showAndFocus()
 	})
 	mygo.App.OnWindowAllClosed(func() {
 		// Keep resident so Alt+N or Spotlight re-summons instantly.
@@ -143,18 +141,10 @@ func Run(s *store.Store) error {
 		})
 
 		_ = mygo.GlobalShortcut.Register("Alt+N", func() {
-			if a.win == nil {
-				return
-			}
-			if a.win.IsVisible() && a.win.IsFocused() {
-				a.flushNow("autosave")
-				a.win.Hide()
-			} else {
-				a.win.Show()
-				a.win.Focus()
-			}
+			a.toggleVisibility()
 		})
 
+		a.setupTray()
 		a.startWatcher()
 	})
 
@@ -840,6 +830,73 @@ func (a *scratchApp) handleShortcuts(c *ui.Context) {
 	})
 }
 
+func (a *scratchApp) showAndFocus() {
+	if a.win == nil {
+		return
+	}
+	mygo.App.Show()
+	a.win.Show()
+	a.win.Focus()
+}
+
+func (a *scratchApp) toggleVisibility() {
+	if a.win == nil {
+		return
+	}
+	if a.win.IsVisible() && a.win.IsFocused() {
+		a.hideWindow()
+	} else {
+		a.showAndFocus()
+	}
+}
+
+func (a *scratchApp) setupTray() {
+	var buf bytes.Buffer
+	if img := iconNotes.Image(32, 32, color.Black); img != nil {
+		_ = png.Encode(&buf, img)
+	}
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID:             "scratchpad",
+		Icon:           buf.Bytes(),
+		IconIsTemplate: true,
+		ToolTip:        "Scratchpad",
+	})
+	if err != nil {
+		return
+	}
+	menu := mygo.NewMenu([]*mygo.MenuItem{
+		{
+			Label: "显示 / 隐藏 Scratchpad",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.toggleVisibility()
+			},
+		},
+		{
+			Label: "新建笔记",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.showAndFocus()
+				a.createQuickNote()
+			},
+		},
+		mygo.Separator(),
+		{
+			Label: "退出 Scratchpad",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.flushNow("quit")
+				mygo.App.Quit()
+			},
+		},
+	})
+	tray.SetMenu(menu)
+	tray.OnClick(func() {
+		a.toggleVisibility()
+	})
+	tray.OnRightClick(func() {
+		tray.PopUpMenu()
+	})
+	a.tray = tray
+}
+
 func (a *scratchApp) hideWindow() {
 	a.flushNow("autosave")
 	if a.win != nil {
@@ -1286,6 +1343,9 @@ func (a *scratchApp) cleanup() {
 	close(a.stopWatch)
 	if a.watcher != nil {
 		_ = a.watcher.Close()
+	}
+	if a.tray != nil {
+		a.tray.Destroy()
 	}
 	mygo.GlobalShortcut.UnregisterAll()
 	a.flushNow("close")
