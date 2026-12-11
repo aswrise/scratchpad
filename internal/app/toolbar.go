@@ -275,24 +275,23 @@ func (a *scratchApp) renderFooter(c *ui.Context, pal palette, capsuleBg, capsule
 						TextColor(pal.textSubtle)
 				}
 				ui.Spacer(c)
-				ui.Row(c).
+				tBtn := ui.Row(c).
 					Width(34).
 					Height(34).
 					Radius(17).
-					Background(capsuleBg).
 					Border(1, pal.outerBorder).
 					Shadow(0, 2, 10, 0, capsuleShadow).
 					AlignItems(ui.Center).
 					Justify(ui.Center).
 					OnClick(func() {
 						a.toggleToolbar()
-					}).
-					Children(func() {
-						ui.Text(c, "T").
-							FontSize(14).
-							FontWeight(500).
-							TextColor(pal.textPrimary)
 					})
+				applyTactile(tBtn, capsuleBg, pal.pillActiveBg).Children(func() {
+					ui.Text(c, "T").
+						FontSize(14).
+						FontWeight(500).
+						TextColor(pal.textPrimary)
+				})
 				return
 			}
 
@@ -300,6 +299,7 @@ func (a *scratchApp) renderFooter(c *ui.Context, pal palette, capsuleBg, capsule
 			ui.Spacer(c)
 
 			ui.Row(c).
+				Key("fmt-toolbar").
 				Height(36).
 				Padding(0, 10).
 				Gap(2).
@@ -308,6 +308,7 @@ func (a *scratchApp) renderFooter(c *ui.Context, pal palette, capsuleBg, capsule
 				Border(1, pal.outerBorder).
 				Shadow(0, 3, 12, 0, capsuleShadow).
 				AlignItems(ui.Center).
+				Transition(popoverTransition()).
 				Children(func() {
 					// H▾ (Headings)
 					hBtn := ui.Row(c).
@@ -459,30 +460,29 @@ func (a *scratchApp) renderFooter(c *ui.Context, pal palette, capsuleBg, capsule
 				closeCircleBg = ui.RGB(235, 235, 240)
 				closeXColor = ui.RGB(20, 20, 22)
 			}
-			ui.Row(c).
+			closeBtn := ui.Row(c).
 				Width(36).
 				Height(36).
 				Radius(18).
-				Background(capsuleBg).
 				Border(1, pal.outerBorder).
 				Shadow(0, 3, 12, 0, capsuleShadow).
 				AlignItems(ui.Center).
 				Justify(ui.Center).
 				OnClick(func() {
 					a.toggleToolbar()
-				}).
-				Children(func() {
-					ui.Row(c).
-						Width(18).
-						Height(18).
-						Radius(9).
-						Background(closeCircleBg).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Children(func() {
-							ui.Icon(c, iconClose).FontSize(10).TextColor(closeXColor)
-						})
 				})
+			applyTactile(closeBtn, capsuleBg, pal.pillActiveBg).Children(func() {
+				ui.Row(c).
+					Width(18).
+					Height(18).
+					Radius(9).
+					Background(closeCircleBg).
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					Children(func() {
+						ui.Icon(c, iconClose).FontSize(10).TextColor(closeXColor)
+					})
+			})
 		})
 }
 
@@ -529,6 +529,7 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 		top := winH - 96
 		ui.Overlay(c, func() {
 			ui.Row(c).
+				Key("fmt-pop-link").
 				Absolute().
 				Left(left).
 				Top(top).
@@ -541,6 +542,7 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 				Border(1, pal.outerBorder).
 				Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.24)).
 				AlignItems(ui.Center).
+				Transition(popoverTransition()).
 				Children(func() {
 					ui.TextInputBase(c, &a.linkInput).
 						Grow(1).
@@ -611,6 +613,7 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 
 	ui.Overlay(c, func() {
 		ui.Column(c).
+			Key(fmt.Sprintf("fmt-pop-%d", pop)).
 			Absolute().
 			Left(leftOffset).
 			Top(top).
@@ -621,6 +624,7 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 			Background(menuBg).
 			Border(1, pal.outerBorder).
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.24)).
+			Transition(popoverTransition()).
 			Children(func() {
 				for _, it := range items {
 					item := it

@@ -56,6 +56,7 @@ type scratchApp struct {
 	confirmDelete  string
 	renamingTitle  bool
 	renameDraft    string
+	renameHadFocus bool
 	toolbarOpen    bool
 	toolbarPop     toolbarPopup
 	linkInput      string
@@ -367,13 +368,13 @@ func (a *scratchApp) render(c *ui.Context) {
 
 					ui.Spacer(c)
 
-					// Center: active note title (click to rename inline; Enter to save, Esc to cancel)
+					// Center: active note title (click to rename inline; blur or Enter commits, Esc cancels)
 					if renamingTitle {
 						c.OnWindowShortcut(0, ui.KeyEscape, func() {
 							a.cancelRenameTitle()
 						})
 						ui.Row(c).
-							Width(160).
+							Width(168).
 							Height(26).
 							Padding(0, 8).
 							Radius(7).
@@ -381,7 +382,7 @@ func (a *scratchApp) render(c *ui.Context) {
 							Border(1, pal.outerBorder).
 							AlignItems(ui.Center).
 							Children(func() {
-								ui.TextInputBase(c, &a.renameDraft).
+								inp := ui.TextInputBase(c, &a.renameDraft).
 									FillWidth().
 									AutoFocus().
 									FontSize(13).
@@ -389,16 +390,22 @@ func (a *scratchApp) render(c *ui.Context) {
 									OnSubmit(func() {
 										a.commitRenameTitle()
 									})
+								if inp.Focused() {
+									a.renameHadFocus = true
+								} else if a.renameHadFocus || inp.FocusLeft() {
+									a.commitRenameTitle()
+								}
 							})
 					} else {
-						ui.Row(c).
+						titleBtn := ui.Row(c).
 							Padding(4, 10).
 							Radius(7).
 							AlignItems(ui.Center).
-							Cursor(ui.CursorText).
 							OnClick(func() {
 								a.startRenameTitle()
-							}).
+							})
+						applyTactile(titleBtn, ui.RGBA(0, 0, 0, 0), pal.pillHoverBg).
+							Cursor(ui.CursorText).
 							Children(func() {
 								ui.Text(c, active).
 									FontSize(13.5).
@@ -428,10 +435,11 @@ func (a *scratchApp) render(c *ui.Context) {
 								OnClick(func() {
 									a.togglePin()
 								})
+							pinBase := ui.RGBA(0, 0, 0, 0)
 							if pinned {
-								pinBtn = pinBtn.Background(pal.accentBg)
+								pinBase = pal.accentBg
 							}
-							pinBtn.Children(func() {
+							applyTactile(pinBtn, pinBase, pal.pillHoverBg).Children(func() {
 								if pinned {
 									ui.Icon(c, iconPinFilled).FontSize(12.5).TextColor(pal.accent)
 								} else {
@@ -448,14 +456,15 @@ func (a *scratchApp) render(c *ui.Context) {
 								OnClick(func() {
 									a.toggleSwitcher()
 								})
+							listBase := ui.RGBA(0, 0, 0, 0)
 							if switcherOpen {
-								listBtn = listBtn.Background(pal.pillActiveBg)
+								listBase = pal.pillActiveBg
 							}
-							listBtn.Children(func() {
+							applyTactile(listBtn, listBase, pal.pillHoverBg).Children(func() {
 								ui.Icon(c, iconNotes).FontSize(13).TextColor(pal.textPrimary)
 							})
 
-							ui.Row(c).
+							newBtn := ui.Row(c).
 								Width(26).
 								Height(24).
 								Radius(12).
@@ -463,10 +472,10 @@ func (a *scratchApp) render(c *ui.Context) {
 								Justify(ui.Center).
 								OnClick(func() {
 									a.createQuickNote()
-								}).
-								Children(func() {
-									ui.Icon(c, iconPlus).FontSize(13).TextColor(pal.textPrimary)
 								})
+							applyTactile(newBtn, ui.RGBA(0, 0, 0, 0), pal.pillHoverBg).Children(func() {
+								ui.Icon(c, iconPlus).FontSize(13).TextColor(pal.textPrimary)
+							})
 						})
 				})
 
@@ -794,6 +803,7 @@ func (a *scratchApp) startRenameTitle() {
 	a.mu.Lock()
 	a.renamingTitle = true
 	a.renameDraft = a.activeNote
+	a.renameHadFocus = false
 	a.toolbarPop = popupNone
 	a.mu.Unlock()
 	if a.win != nil {
@@ -805,6 +815,7 @@ func (a *scratchApp) cancelRenameTitle() {
 	a.mu.Lock()
 	a.renamingTitle = false
 	a.renameDraft = ""
+	a.renameHadFocus = false
 	a.mu.Unlock()
 	a.focusEditor = true
 	if a.win != nil {
@@ -814,10 +825,15 @@ func (a *scratchApp) cancelRenameTitle() {
 
 func (a *scratchApp) commitRenameTitle() {
 	a.mu.Lock()
+	if !a.renamingTitle {
+		a.mu.Unlock()
+		return
+	}
 	oldName := a.activeNote
 	draft := strings.TrimSpace(a.renameDraft)
 	a.renamingTitle = false
 	a.renameDraft = ""
+	a.renameHadFocus = false
 	a.mu.Unlock()
 
 	if draft == "" || store.SanitizeName(draft) == oldName {
