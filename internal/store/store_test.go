@@ -1,0 +1,123 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOpenCreatesInboxAndGitRepo(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !s.Exists(DefaultNote) {
+		t.Fatalf("expected default note %q to exist", DefaultNote)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		t.Fatalf("expected .git dir: %v", err)
+	}
+	logOut, err := s.GitLog(5)
+	if err != nil || !strings.Contains(logOut, "init: create inbox") {
+		t.Fatalf("expected initial git commit, got %q (err=%v)", logOut, err)
+	}
+}
+
+func TestTasksRoundTripAndIdempotency(t *testing.T) {
+	src := "# Work\n\n- [ ] 第一项\n- [ ] 第二项\n普通段落\n"
+	tasks := ParseTasks(src)
+	if len(tasks) != 2 || tasks[0].Text != "第一项" || tasks[0].Done {
+		t.Fatalf("unexpected tasks: %+v", tasks)
+	}
+
+	updated, tk, err := SetTaskDone(src, 1, true)
+	if err != nil || !tk.Done || tk.Raw != "- [x] ~~第一项~~" {
+		t.Fatalf("SetTaskDone(true) failed: tk=%+v err=%v", tk, err)
+	}
+	// Marking done twice must not double-wrap ~~
+	updated2, tk2, err := SetTaskDone(updated, 1, true)
+	if err != nil || tk2.Raw != "- [x] ~~第一项~~" || updated2 != updated {
+		t.Fatalf("SetTaskDone(true) not idempotent: %q", tk2.Raw)
+	}
+	// Unchecking restores clean text
+	reopened, tk3, err := SetTaskDone(updated2, 1, false)
+	if err != nil || tk3.Done || tk3.Raw != "- [ ] 第一项" {
+		t.Fatalf("SetTaskDone(false) failed: %+v err=%v", tk3, err)
+	}
+	if reopened != src {
+		t.Fatalf("expected exact round-trip:\ngot:  %q\nwant: %q", reopened, src)
+	}
+
+	// ClearDone removes only checked items
+	done1, _, _ := SetTaskDone(src, 2, true)
+	cleared, removed := ClearDone(done1)
+	if removed != 1 || strings.Contains(cleared, "第二项") || !strings.Contains(cleared, "第一项") {
+		t.Fatalf("ClearDone unexpected: removed=%d content=%q", removed, cleared)
+	}
+
+	// Out-of-range task returns error
+	if _, _, err := SetTaskDone(src, 99, true); err == nil {
+		t.Fatalf("expected error for out-of-range task")
+	}
+
+	// Tasks inside fenced code blocks must be ignored by ParseTasks, SetTaskDone, and ClearDone
+	fenced := "```md\n- [x] example inside code block\n```\n- [ ] 真正任务\n"
+	ft := ParseTasks(fenced)
+	if len(ft) != 1 || ft[0].Text != "真正任务" {
+		t.Fatalf("fenced code block leaked into ParseTasks: %+v", ft)
+	}
+	clearedFenced, removedFenced := ClearDone(fenced)
+	if removedFenced != 0 || clearedFenced != fenced {
+		t.Fatalf("ClearDone modified fenced code block: removed=%d content=%q", removedFenced, clearedFenced)
+	}
+}
+
+func TestNoteMetasPinningAndDeleteGuard(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Cannot delete the last remaining note
+	if err := s.DeleteNote(DefaultNote); err == nil {
+		t.Fatalf("expected error when deleting the only note")
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	if _, err := s.CreateNote("alpha"); err != nil {
+		t.Fatalf("CreateNote alpha: %v", err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := s.CreateNote("beta"); err != nil {
+		t.Fatalf("CreateNote beta: %v", err)
+	}
+
+	// Pin alpha -> should sort first even though beta is newer
+	pinned, err := s.TogglePinNote("alpha")
+	if err != nil || !pinned {
+		t.Fatalf("TogglePinNote: pinned=%v err=%v", pinned, err)
+	}
+	metas, err := s.ListNoteMetas()
+	if err != nil || len(metas) != 3 {
+		t.Fatalf("ListNoteMetas: %+v err=%v", metas, err)
+	}
+	if metas[0].Name != "alpha" || !metas[0].Pinned {
+		t.Fatalf("expected pinned alpha first, got %+v", metas)
+	}
+
+	// Delete beta -> succeeds and leaves git commit
+	if err := s.DeleteNote("beta"); err != nil {
+		t.Fatalf("DeleteNote beta: %v", err)
+	}
+	if s.Exists("beta") {
+		t.Fatalf("expected beta to be deleted")
+	}
+	logOut, _ := s.GitLog(10)
+	if !strings.Contains(logOut, "note: delete beta") {
+		t.Fatalf("expected delete commit in git log: %s", logOut)
+	}
+}

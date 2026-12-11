@@ -1,0 +1,1037 @@
+package app
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/wangshi/scratchpad/internal/store"
+)
+
+var (
+	iconPinFilled = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M9.828 1.586a1 1 0 0 1 1.414 0l3.172 3.172a1 1 0 0 1-.232 1.61l-2.36 1.049-.582 2.91a1 1 0 0 1-1.688.511L7.414 8.702 3.707 12.41a.75.75 0 0 1-1.06-1.06l3.707-3.708-2.136-2.136a1 1 0 0 1 .511-1.688l2.91-.582 1.049-2.36a1 1 0 0 1 1.14-.29Z"/></svg>`))
+	iconPinOff    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.2 13.8 6.2 11.4 7.3 10.6 10.6 5.4 5.4 8.7 4.6 9.8 2.2Z"/><path d="M8 8 3 13"/></svg>`))
+	iconPlus      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>`))
+	iconClose     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`))
+)
+
+type scratchApp struct {
+	store *store.Store
+	win   *mygo.Window
+
+	mu          sync.Mutex
+	ioMu        sync.Mutex
+	notes       []string
+	metas       []store.NoteMeta
+	activeNote  string
+	gen         uint64
+	pinned      bool
+	dirty       bool
+	lastVersion uint64
+	lastHash    [32]byte
+
+	doc            *richtext.Document
+	cachedVer      uint64
+	cachedStyles   []richtext.ParagraphStyle
+	cachedTotal    int
+	cachedDone     int
+	cachedChars    int
+	focusEditor    bool
+	slashIdx       int
+	slashDismissed int
+	switcherOpen   bool
+	switcherQuery  string
+	switcherIdx    int
+	toolbarOpen    bool
+	toolbarPop     toolbarPopup
+	linkInput      string
+	saveTimer      *time.Timer
+	gitTimer       *time.Timer
+	watcher        *fsnotify.Watcher
+	stopWatch      chan struct{}
+}
+
+func Run(s *store.Store) error {
+	a := &scratchApp{
+		store:          s,
+		activeNote:     store.DefaultNote,
+		pinned:         true,
+		slashDismissed: -1,
+		stopWatch:      make(chan struct{}),
+	}
+
+	notes, err := s.ListNotes()
+	if err != nil {
+		return err
+	}
+	a.notes = notes
+	if metas, err := s.ListNoteMetas(); err == nil {
+		a.metas = metas
+	}
+
+	initial, err := s.Read(a.activeNote)
+	if err != nil {
+		return err
+	}
+	a.lastHash = store.HashContent(initial)
+	a.doc = richtext.NewDocument(a.parseMarkdownWithAssets(initial))
+	a.lastVersion = a.doc.Version()
+
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		if a.win != nil {
+			a.win.Show()
+			a.win.Focus()
+		}
+	})
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if a.win != nil {
+			a.win.Show()
+			a.win.Focus()
+		}
+	})
+	mygo.App.OnWindowAllClosed(func() {
+		// Keep resident so Alt+N or Spotlight re-summons instantly.
+	})
+
+	mygo.App.WhenReady(func() {
+		a.win = mygo.NewWindow(mygo.WindowOptions{
+			Title:           "Scratchpad",
+			Width:           480,
+			Height:          560,
+			MinWidth:        320,
+			MinHeight:       240,
+			Frameless:       true,
+			Transparent:     true,
+			AlwaysOnTop:     true,
+			DisableMaximize: true,
+			Vibrancy:        mygo.VibrancyGlass,
+			CornerRadius:    20,
+			StateKey:        "scratchpad-main",
+			Content:         ui.View(a.render),
+		})
+		a.win.SetVisibleOnAllWorkspaces(true)
+
+		a.win.OnBlur(func() {
+			a.flushNow("autosave")
+		})
+		a.win.OnClose(func(e *mygo.CloseEvent) {
+			a.flushNow("autosave")
+		})
+
+		_ = mygo.GlobalShortcut.Register("Alt+N", func() {
+			if a.win == nil {
+				return
+			}
+			if a.win.IsVisible() && a.win.IsFocused() {
+				a.flushNow("autosave")
+				a.win.Hide()
+			} else {
+				a.win.Show()
+				a.win.Focus()
+			}
+		})
+
+		a.startWatcher()
+	})
+
+	err = mygo.App.Run()
+	a.cleanup()
+	return err
+}
+
+type palette struct {
+	surface      ui.Color
+	outerBorder  ui.Color
+	hairline     ui.Color
+	textPrimary  ui.Color
+	textMuted    ui.Color
+	textSubtle   ui.Color
+	pillActiveBg ui.Color
+	pillHoverBg  ui.Color
+	accent       ui.Color
+	accentBg     ui.Color
+	richTheme    *richtext.Theme
+}
+
+func raycastPalette(dark bool) palette {
+	headings := [6]richtext.HeadingStyle{
+		{Size: 1.50, Weight: 700, Top: 0.45, Bottom: 0.30, LineHeight: 1.30},
+		{Size: 1.28, Weight: 650, Top: 0.50, Bottom: 0.25, LineHeight: 1.35},
+		{Size: 1.12, Weight: 600, Top: 0.42, Bottom: 0.20, LineHeight: 1.40},
+		{Size: 1.02, Weight: 600, Top: 0.35, Bottom: 0.15, LineHeight: 1.45},
+		{Size: 0.96, Weight: 600, Top: 0.30, Bottom: 0.12, LineHeight: 1.50},
+		{Size: 0.92, Weight: 600, Top: 0.28, Bottom: 0.10, LineHeight: 1.50},
+	}
+
+	if dark {
+		accent := ui.Hex("#FF6363")
+		textPrimary := ui.RGBA(255, 255, 255, 0.94)
+		textMuted := ui.RGBA(235, 235, 245, 0.56)
+		return palette{
+			// Balanced frost veil over Liquid Glass: keeps subtle adaptive tinting without background distraction.
+			surface:      ui.RGBA(28, 28, 32, 0.58),
+			outerBorder:  ui.RGBA(255, 255, 255, 0.14),
+			hairline:     ui.RGBA(255, 255, 255, 0.08),
+			textPrimary:  textPrimary,
+			textMuted:    textMuted,
+			textSubtle:   ui.RGBA(235, 235, 245, 0.42),
+			pillActiveBg: ui.RGBA(255, 255, 255, 0.12),
+			pillHoverBg:  ui.RGBA(255, 255, 255, 0.07),
+			accent:       accent,
+			accentBg:     ui.RGBA(255, 99, 99, 0.18),
+			richTheme: &richtext.Theme{
+				Text:                textPrimary,
+				Muted:               textMuted,
+				Link:                accent,
+				Caret:               accent,
+				Selection:           ui.RGBA(255, 99, 99, 0.24),
+				CodeFont:            "SF Mono, Menlo, monospace",
+				CodeSize:            0.88,
+				Code:                ui.RGBA(255, 166, 158, 0.95),
+				CodeBackground:      ui.RGBA(255, 255, 255, 0.09),
+				CodeBlockBackground: ui.RGBA(0, 0, 0, 0.22),
+				CodeBlockRadius:     0.45,
+				CodeBlockPadding:    [2]float32{0.85, 0.60},
+				Headings:            headings,
+				ParagraphSpacing:    0.55,
+				Indent:              1.75,
+				Marker:              accent,
+				Checkbox:            accent,
+				Checkmark:           ui.RGB(255, 255, 255),
+				QuoteBar:            ui.RGBA(255, 255, 255, 0.22),
+				QuoteText:           textMuted,
+				QuoteBarWidth:       2.5,
+			},
+		}
+	}
+
+	accent := ui.Hex("#FF4F47")
+	textPrimary := ui.RGBA(0, 0, 0, 0.92)
+	textMuted := ui.RGBA(0, 0, 0, 0.48)
+	return palette{
+		// Balanced frost veil over Liquid Glass: keeps subtle adaptive color transition while staying clean to read.
+		surface:      ui.RGBA(255, 255, 255, 0.56),
+		outerBorder:  ui.RGBA(255, 255, 255, 0.55),
+		hairline:     ui.RGBA(0, 0, 0, 0.07),
+		textPrimary:  textPrimary,
+		textMuted:    textMuted,
+		textSubtle:   ui.RGBA(0, 0, 0, 0.38),
+		pillActiveBg: ui.RGBA(0, 0, 0, 0.08),
+		pillHoverBg:  ui.RGBA(0, 0, 0, 0.045),
+		accent:       accent,
+		accentBg:     ui.RGBA(255, 79, 71, 0.14),
+		richTheme: &richtext.Theme{
+			Text:                textPrimary,
+			Muted:               textMuted,
+			Link:                accent,
+			Caret:               accent,
+			Selection:           ui.RGBA(255, 79, 71, 0.18),
+			CodeFont:            "SF Mono, Menlo, monospace",
+			CodeSize:            0.88,
+			Code:                ui.Hex("#C7363B"),
+			CodeBackground:      ui.RGBA(0, 0, 0, 0.06),
+			CodeBlockBackground: ui.RGBA(0, 0, 0, 0.05),
+			CodeBlockRadius:     0.45,
+			CodeBlockPadding:    [2]float32{0.85, 0.60},
+			Headings:            headings,
+			ParagraphSpacing:    0.55,
+			Indent:              1.75,
+			Marker:              accent,
+			Checkbox:            accent,
+			Checkmark:           ui.RGB(255, 255, 255),
+			QuoteBar:            ui.RGBA(0, 0, 0, 0.18),
+			QuoteText:           textMuted,
+			QuoteBarWidth:       2.5,
+		},
+	}
+}
+
+func (a *scratchApp) render(c *ui.Context) {
+	if c.Vibrancy() {
+		c.Root().Background(ui.Transparent)
+	}
+	a.handleShortcuts(c)
+	a.checkDocEdited()
+
+	pal := raycastPalette(c.Theme().Dark)
+
+	a.mu.Lock()
+	active := a.activeNote
+	pinned := a.pinned
+	switcherOpen := a.switcherOpen
+	a.mu.Unlock()
+
+	txt := a.doc.Text()
+	ver := a.doc.Version()
+	if ver != a.cachedVer || a.cachedStyles == nil {
+		styles := make([]richtext.ParagraphStyle, 0, txt.ParagraphCount())
+		total, done := 0, 0
+		for _, para := range txt.Paragraphs() {
+			styles = append(styles, para.Style)
+			if para.Style.List == richtext.Tasks {
+				total++
+				if para.Style.Checked {
+					done++
+				}
+			}
+		}
+		a.cachedVer = ver
+		a.cachedStyles = styles
+		a.cachedTotal = total
+		a.cachedDone = done
+		a.cachedChars = utf8.RuneCountInString(strings.TrimSpace(txt.PlainText()))
+	}
+	paraStyles := a.cachedStyles
+	totalTasks, doneTasks, charCount := a.cachedTotal, a.cachedDone, a.cachedChars
+	var slash slashMatch
+	if !switcherOpen {
+		slash = a.detectSlash()
+	}
+
+	capsuleBg := ui.RGBA(255, 255, 255, 0.12)
+	capsuleShadow := ui.RGBA(0, 0, 0, 0.18)
+	mutedDot := ui.RGBA(255, 255, 255, 0.18)
+	if !c.Theme().Dark {
+		capsuleBg = ui.RGBA(255, 255, 255, 0.58)
+		capsuleShadow = ui.RGBA(0, 0, 0, 0.10)
+		mutedDot = ui.RGBA(0, 0, 0, 0.16)
+	}
+	closeDot := ui.Hex("#FF5F57")
+	if !c.WindowActive() {
+		closeDot = mutedDot
+	}
+
+	ui.Column(c).
+		Fill().
+		Background(pal.surface).
+		Radius(20).
+		Children(func() {
+			// 1:1 Raycast Notes header: traffic-light dots left, title center, frosted capsule right
+			ui.Row(c).
+				FillWidth().
+				Height(46).
+				Padding(0, 16).
+				AlignItems(ui.Center).
+				DragWindow().
+				Children(func() {
+					// Left: Raycast-style macOS window dots (same width as right capsule so title is dead-center)
+					ui.Row(c).
+						Width(96).
+						Gap(8).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Box(c).
+								Width(12).
+								Height(12).
+								Radius(6).
+								Background(closeDot).
+								OnClick(func() {
+									a.hideWindow()
+								})
+							ui.Box(c).
+								Width(12).
+								Height(12).
+								Radius(6).
+								Background(mutedDot)
+							ui.Box(c).
+								Width(12).
+								Height(12).
+								Radius(6).
+								Background(mutedDot)
+						})
+
+					ui.Spacer(c)
+
+					// Center: active note title (click to open notes switcher)
+					ui.Row(c).
+						Padding(4, 10).
+						Radius(7).
+						AlignItems(ui.Center).
+						OnClick(func() {
+							a.toggleSwitcher()
+						}).
+						Children(func() {
+							ui.Text(c, active).
+								FontSize(13.5).
+								FontWeight(550).
+								TextColor(pal.textMuted)
+						})
+
+					ui.Spacer(c)
+
+					// Right: Raycast frosted pill capsule [Pin | Notes List | New Note]
+					ui.Row(c).
+						Padding(4, 6).
+						Gap(2).
+						Radius(16).
+						Background(capsuleBg).
+						Border(1, pal.outerBorder).
+						Shadow(0, 2, 10, 0, capsuleShadow).
+						AlignItems(ui.Center).
+						Children(func() {
+							pinBtn := ui.Row(c).
+								Width(26).
+								Height(24).
+								Radius(12).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								OnClick(func() {
+									a.togglePin()
+								})
+							if pinned {
+								pinBtn = pinBtn.Background(pal.accentBg)
+							}
+							pinBtn.Children(func() {
+								if pinned {
+									ui.Icon(c, iconPinFilled).FontSize(12.5).TextColor(pal.accent)
+								} else {
+									ui.Icon(c, iconPinOff).FontSize(12.5).TextColor(pal.textMuted)
+								}
+							})
+
+							listBtn := ui.Row(c).
+								Width(26).
+								Height(24).
+								Radius(12).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								OnClick(func() {
+									a.toggleSwitcher()
+								})
+							if switcherOpen {
+								listBtn = listBtn.Background(pal.pillActiveBg)
+							}
+							listBtn.Children(func() {
+								ui.Icon(c, iconNotes).FontSize(13).TextColor(pal.textPrimary)
+							})
+
+							ui.Row(c).
+								Width(26).
+								Height(24).
+								Radius(12).
+								AlignItems(ui.Center).
+								Justify(ui.Center).
+								OnClick(func() {
+									a.createQuickNote()
+								}).
+								Children(func() {
+									ui.Icon(c, iconPlus).FontSize(13).TextColor(pal.textPrimary)
+								})
+						})
+				})
+
+			// Freeform Markdown WYSIWYG canvas
+			var edRect ui.Rect
+			const bodyFontSize = float32(14.0)
+			const bodyLineHeight = float32(1.44)
+			ui.Column(c).
+				FillWidth().
+				Grow(1).
+				Padding(12, 24, 12, 24).
+				Cursor(ui.CursorText).
+				Children(func() {
+					edEl := richtext.EditorBase(c, a.doc, richtext.EditorOptions{
+						Font: ui.Font{
+							// Empty Family invokes macOS NSFont.systemFont directly (exact same optical sizing & tracking as Raycast Notes).
+							Family:     "",
+							Size:       bodyFontSize,
+							Weight:     400,
+							LineHeight: bodyLineHeight,
+							Thicken:    false,
+						},
+						Theme:       pal.richTheme,
+						Placeholder: "Write a note… (type / for commands)",
+						HideMarker: func(p int, st richtext.ParagraphStyle) bool {
+							return st.List == richtext.Tasks || st.List == richtext.Bullets
+						},
+						Space: func(p int) float32 {
+							if p <= 0 || p >= len(paraStyles) {
+								return 0
+							}
+							if paraStyles[p].List != richtext.NoList {
+								return 7
+							}
+							return 6
+						},
+						OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+							return a.handleEditorKey(key, mods)
+						},
+					}).Fill().Cursor(ui.CursorText).DrawOver(func(p *ui.Painter, r ui.Rect) {
+						paintRaycastMarkers(p, r, a.doc, txt, pal, bodyFontSize, bodyLineHeight)
+					})
+					if a.focusEditor {
+						a.focusEditor = false
+						edEl.Focus()
+					}
+					edRect = edEl.Bounds()
+				})
+
+			// Clicking empty space below the last line moves the caret to the end of the note.
+			if !switcherOpen && !slash.Active && edRect.H > 0 {
+				var lastBottom float32
+				for _, pb := range a.doc.VisibleParagraphs() {
+					if b := pb.Top + pb.Height; b > lastBottom {
+						lastBottom = b
+					}
+				}
+				padTop := lastBottom + 8
+				if padTop < edRect.H {
+					ui.Box(c).
+						Absolute().
+						Left(edRect.X).
+						Top(edRect.Y + padTop).
+						Width(edRect.W).
+						Height(edRect.H - padTop).
+						Cursor(ui.CursorText).
+						OnClick(func() {
+							end := a.doc.Text().Len()
+							a.doc.SetSelection(end, end)
+							a.focusEditor = true
+							if a.win != nil {
+								a.win.Invalidate()
+							}
+						})
+				}
+			}
+
+			a.renderFooter(c, pal, capsuleBg, capsuleShadow, charCount, doneTasks, totalTasks)
+			a.renderSlashOverlay(c, pal, slash, edRect)
+		})
+
+	a.renderToolbarPopupOverlay(c, pal)
+	a.renderSwitcherOverlay(c, pal)
+}
+
+func (a *scratchApp) parseMarkdownWithAssets(md string) richtext.Text {
+	txt := richtext.ParseMarkdown(md)
+	if !strings.Contains(md, "![") {
+		return txt
+	}
+	// Resolve local assets/... attachments so embedded images render after reopen/switch/reload.
+	offset := 0
+	for _, para := range txt.Paragraphs() {
+		for _, run := range para.Runs {
+			runLen := utf8.RuneCountInString(run.Text)
+			if run.Attributes.Attachment != nil && run.Attributes.Attachment.Image == nil {
+				u := run.Attributes.Attachment.URL
+				if strings.HasPrefix(u, "assets/") && !strings.Contains(u, "..") {
+					if data, err := os.ReadFile(filepath.Join(a.store.Dir, filepath.FromSlash(u))); err == nil {
+						if img, err := ui.DecodeImage(data); err == nil {
+							att := *run.Attributes.Attachment
+							att.Image = img
+							txt = txt.Format(offset, offset+runLen, func(attr *richtext.Attributes) {
+								attr.Attachment = &att
+							})
+						}
+					}
+				}
+			}
+			offset += runLen
+		}
+		offset++ // paragraph newline
+	}
+	return txt
+}
+
+func paintRaycastMarkers(p *ui.Painter, r ui.Rect, doc *richtext.Document, txt richtext.Text, pal palette, fontSize, lineHeight float32) {
+	indent := fontSize * pal.richTheme.Indent
+	box := float32(14.5)
+	radius := float32(5.5)
+	bulletSize := float32(5.0) // 10x10 px at 2x Retina, matching Raycast Notes bullet diameter
+	firstLineH := fontSize * lineHeight
+
+	for _, pb := range doc.VisibleParagraphs() {
+		st := txt.ParagraphStyleAt(pb.Start)
+		if st.List != richtext.Tasks && st.List != richtext.Bullets {
+			continue
+		}
+		level := st.Indent + 1
+		x := r.X + indent*float32(level)
+		if st.List == richtext.Bullets {
+			dx := x - indent*0.56 - bulletSize/2
+			dy := r.Y + pb.Top + (firstLineH-bulletSize)/2
+			if dy+bulletSize < r.Y || dy > r.Y+r.H {
+				continue
+			}
+			p.Fill(ui.Rect{X: dx, Y: dy, W: bulletSize, H: bulletSize}, pal.accent, bulletSize/2)
+			continue
+		}
+		bx := x - indent + (indent-box)/2 - indent*0.08
+		by := r.Y + pb.Top + (firstLineH-box)/2
+		if by+box < r.Y || by > r.Y+r.H {
+			continue
+		}
+		if st.Checked {
+			p.Fill(ui.Rect{X: bx, Y: by, W: box, H: box}, pal.accent, radius)
+			var path ui.Path
+			path.MoveTo(bx+box*0.26, by+box*0.52).
+				LineTo(bx+box*0.44, by+box*0.70).
+				LineTo(bx+box*0.76, by+box*0.32)
+			p.StrokePath(&path, 1.7, ui.RGB(255, 255, 255))
+		} else {
+			p.Stroke(ui.Rect{X: bx, Y: by, W: box, H: box}, pal.accent, radius, 1.6)
+		}
+	}
+}
+
+func countDocTasks(t richtext.Text) (total, done int) {
+	for _, para := range t.Paragraphs() {
+		if para.Style.List == richtext.Tasks {
+			total++
+			if para.Style.Checked {
+				done++
+			}
+		}
+	}
+	return total, done
+}
+
+func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
+	if mods == 0 {
+		if m := a.detectSlash(); m.Active {
+			switch key {
+			case ui.KeyDown:
+				a.slashIdx = (a.slashIdx + 1) % len(m.Items)
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+				return true
+			case ui.KeyUp:
+				a.slashIdx = (a.slashIdx - 1 + len(m.Items)) % len(m.Items)
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+				return true
+			case ui.KeyEnter, ui.KeyTab:
+				a.executeSlash(m, a.slashIdx)
+				return true
+			case ui.KeyEscape:
+				a.slashDismissed = m.Start
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+				return true
+			}
+		}
+	}
+
+	// Cmd+Enter: check/uncheck current task (or turn non-task line into a task) without inserting a newline.
+	if key == ui.KeyEnter && mods == ui.Super {
+		a.toggleCurrentParagraphTask()
+		return true
+	}
+
+	// Pressing Backspace at the start of a heading line resets it back to body text.
+	if key == ui.KeyBackspace && mods == 0 {
+		anchor, caret := a.doc.Selection()
+		if anchor == caret {
+			txt := a.doc.Text()
+			start, _ := txt.ParagraphRange(caret)
+			if caret == start && txt.ParagraphStyleAt(caret).Heading > 0 {
+				a.doc.SetHeading(0)
+				a.checkDocEdited()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *scratchApp) handleShortcuts(c *ui.Context) {
+	a.mu.Lock()
+	switcherOpen := a.switcherOpen
+	a.mu.Unlock()
+
+	c.OnWindowShortcut(ui.Super, ui.KeyP, func() {
+		a.togglePin()
+	})
+	c.OnWindowShortcut(ui.Super, ui.KeyW, func() {
+		a.hideWindow()
+	})
+	c.OnWindowShortcut(ui.Super, ui.KeyK, func() {
+		a.toggleSwitcher()
+	})
+	c.OnWindowShortcut(ui.Super, ui.KeyO, func() {
+		a.toggleSwitcher()
+	})
+	if switcherOpen {
+		return
+	}
+	c.OnWindowShortcut(ui.Super, ui.KeyN, func() {
+		a.createQuickNote()
+	})
+	c.OnWindowShortcut(ui.Super, ui.Key0, func() {
+		a.resetParagraphToBody()
+		a.checkDocEdited()
+	})
+	c.OnWindowShortcut(ui.Super, ui.Key1, func() {
+		a.doc.SetHeading(1)
+		a.checkDocEdited()
+	})
+	c.OnWindowShortcut(ui.Super, ui.Key2, func() {
+		a.doc.SetHeading(2)
+		a.checkDocEdited()
+	})
+	c.OnWindowShortcut(ui.Super, ui.Key3, func() {
+		a.doc.SetHeading(3)
+		a.checkDocEdited()
+	})
+}
+
+func (a *scratchApp) hideWindow() {
+	a.flushNow("autosave")
+	if a.win != nil {
+		a.win.Hide()
+	}
+}
+
+func (a *scratchApp) togglePin() {
+	a.mu.Lock()
+	a.pinned = !a.pinned
+	pinned := a.pinned
+	a.mu.Unlock()
+	if a.win != nil {
+		a.win.SetAlwaysOnTop(pinned)
+		a.win.Invalidate()
+	}
+}
+
+func (a *scratchApp) toggleCurrentParagraphTask() {
+	_, caret := a.doc.Selection()
+	txt := a.doc.Text()
+	st := txt.ParagraphStyleAt(caret)
+	if st.List == richtext.Tasks {
+		a.doc.ToggleChecked(caret)
+	} else {
+		a.doc.ToggleList(richtext.Tasks)
+	}
+	a.checkDocEdited()
+}
+
+func (a *scratchApp) switchNote(name string) {
+	if !a.store.Exists(name) {
+		return
+	}
+	a.mu.Lock()
+	if a.activeNote == name {
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+
+	if err := a.flushNow("autosave"); err != nil {
+		return
+	}
+
+	content, err := a.store.Read(name)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.activeNote = name
+	a.gen++
+	a.lastHash = store.HashContent(content)
+	a.mu.Unlock()
+
+	a.doc.SetText(a.parseMarkdownWithAssets(content))
+	a.mu.Lock()
+	a.lastVersion = a.doc.Version()
+	a.dirty = false
+	a.mu.Unlock()
+
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *scratchApp) deleteNote(name string) {
+	a.mu.Lock()
+	wasActive := a.activeNote == name
+	a.mu.Unlock()
+
+	if wasActive {
+		if err := a.flushNow("autosave"); err != nil {
+			return
+		}
+		a.mu.Lock()
+		a.gen++
+		a.mu.Unlock()
+	}
+
+	a.ioMu.Lock()
+	err := a.store.DeleteNote(name)
+	a.ioMu.Unlock()
+	if err != nil {
+		return
+	}
+
+	a.refreshMetas()
+	if notes, err := a.store.ListNotes(); err == nil {
+		a.mu.Lock()
+		a.notes = notes
+		a.mu.Unlock()
+	}
+	if wasActive {
+		next := store.DefaultNote
+		a.mu.Lock()
+		if len(a.metas) > 0 {
+			next = a.metas[0].Name
+		}
+		a.mu.Unlock()
+		a.switchNote(next)
+	} else if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+func (a *scratchApp) createQuickNote() {
+	name := time.Now().Format("01-02")
+	a.mu.Lock()
+	existing := make(map[string]bool, len(a.notes))
+	for _, n := range a.notes {
+		existing[n] = true
+	}
+	a.mu.Unlock()
+
+	candidate := name
+	for i := 2; existing[candidate]; i++ {
+		candidate = fmt.Sprintf("%s-%d", name, i)
+	}
+	created, err := a.store.CreateNote(candidate)
+	if err != nil {
+		return
+	}
+	if notes, err := a.store.ListNotes(); err == nil {
+		a.mu.Lock()
+		a.notes = notes
+		a.mu.Unlock()
+	}
+	a.switchNote(created)
+}
+
+func (a *scratchApp) checkDocEdited() {
+	ver := a.doc.Version()
+	a.mu.Lock()
+	if ver == a.lastVersion {
+		a.mu.Unlock()
+		return
+	}
+	a.lastVersion = ver
+	a.dirty = true
+	scheduledNote := a.activeNote
+	scheduledGen := a.gen
+	if a.saveTimer != nil {
+		a.saveTimer.Stop()
+	}
+	a.saveTimer = time.AfterFunc(250*time.Millisecond, func() {
+		a.saveActive(scheduledNote, scheduledGen)
+	})
+	a.mu.Unlock()
+}
+
+func (a *scratchApp) saveActive(scheduledNote string, scheduledGen uint64) {
+	a.ioMu.Lock()
+	defer a.ioMu.Unlock()
+
+	a.mu.Lock()
+	if a.activeNote != scheduledNote || a.gen != scheduledGen || !a.dirty {
+		a.mu.Unlock()
+		return
+	}
+	note := a.activeNote
+	savedVer := a.doc.Version()
+	content := a.doc.Text().Markdown()
+	hash := store.HashContent(content)
+	a.mu.Unlock()
+
+	if err := a.store.Write(note, content); err != nil {
+		return
+	}
+
+	a.mu.Lock()
+	if a.activeNote == note && a.gen == scheduledGen {
+		a.lastHash = hash
+		if a.doc.Version() == savedVer {
+			a.dirty = false
+		}
+	}
+	if a.gitTimer != nil {
+		a.gitTimer.Stop()
+	}
+	a.gitTimer = time.AfterFunc(5*time.Second, func() {
+		_ = a.store.GitCommit("autosave: " + note)
+	})
+	a.mu.Unlock()
+}
+
+func (a *scratchApp) flushNow(reason string) error {
+	a.ioMu.Lock()
+	defer a.ioMu.Unlock()
+
+	a.mu.Lock()
+	if a.saveTimer != nil {
+		a.saveTimer.Stop()
+		a.saveTimer = nil
+	}
+	if a.gitTimer != nil {
+		a.gitTimer.Stop()
+		a.gitTimer = nil
+	}
+	dirty := a.dirty
+	note := a.activeNote
+	gen := a.gen
+	savedVer := a.doc.Version()
+	var content string
+	if dirty {
+		content = a.doc.Text().Markdown()
+	}
+	a.mu.Unlock()
+
+	if dirty {
+		if err := a.store.Write(note, content); err != nil {
+			return err
+		}
+		a.mu.Lock()
+		if a.activeNote == note && a.gen == gen {
+			a.lastHash = store.HashContent(content)
+			if a.doc.Version() == savedVer {
+				a.dirty = false
+			}
+		}
+		a.mu.Unlock()
+	}
+	_ = a.store.GitCommit(reason + ": " + note)
+	return nil
+}
+
+func (a *scratchApp) startWatcher() {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return
+	}
+	if err := w.Add(a.store.Dir); err != nil {
+		w.Close()
+		return
+	}
+	a.watcher = w
+
+	go func() {
+		for {
+			select {
+			case <-a.stopWatch:
+				return
+			case ev, ok := <-w.Events:
+				if !ok {
+					return
+				}
+				base := filepath.Base(ev.Name)
+				if strings.HasPrefix(base, ".") || !strings.HasSuffix(base, ".md") {
+					continue
+				}
+				a.handleExternalChange(strings.TrimSuffix(base, ".md"))
+			case _, ok := <-w.Errors:
+				if !ok {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (a *scratchApp) handleExternalChange(noteName string) {
+	a.refreshMetas()
+	if notes, err := a.store.ListNotes(); err == nil {
+		a.mu.Lock()
+		a.notes = notes
+		a.mu.Unlock()
+	}
+
+	a.mu.Lock()
+	active := a.activeNote
+	gen := a.gen
+	lastHash := a.lastHash
+	dirty := a.dirty
+	docVer := a.doc.Version()
+	a.mu.Unlock()
+
+	if noteName != active {
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+
+	// Never clobber unsaved local edits with an asynchronous external fsnotify event.
+	if dirty {
+		return
+	}
+
+	// If active note was deleted or renamed externally while clean, switch to an existing note.
+	if !a.store.Exists(active) {
+		a.mu.Lock()
+		var fallback string
+		if len(a.metas) > 0 {
+			fallback = a.metas[0].Name
+		}
+		a.mu.Unlock()
+		if fallback != "" && a.win != nil {
+			a.win.Update(func() {
+				a.mu.Lock()
+				stillSame := a.activeNote == active && a.gen == gen && !a.dirty
+				a.mu.Unlock()
+				if stillSame {
+					a.switchNote(fallback)
+				}
+			})
+		}
+		return
+	}
+
+	content, err := a.store.Read(active)
+	if err != nil {
+		return
+	}
+	newHash := store.HashContent(content)
+	if newHash == lastHash {
+		return
+	}
+
+	if a.win != nil {
+		a.win.Update(func() {
+			a.mu.Lock()
+			stillValid := a.activeNote == active && a.gen == gen && !a.dirty && a.doc.Version() == docVer
+			a.mu.Unlock()
+			if !stillValid {
+				return
+			}
+			a.doc.SetText(a.parseMarkdownWithAssets(content))
+			a.mu.Lock()
+			a.lastHash = newHash
+			a.lastVersion = a.doc.Version()
+			a.dirty = false
+			a.mu.Unlock()
+		})
+	}
+}
+
+func (a *scratchApp) cleanup() {
+	close(a.stopWatch)
+	if a.watcher != nil {
+		_ = a.watcher.Close()
+	}
+	mygo.GlobalShortcut.UnregisterAll()
+	a.flushNow("close")
+}

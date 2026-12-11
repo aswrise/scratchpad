@@ -1,0 +1,231 @@
+package app
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
+
+	"github.com/wangshi/scratchpad/internal/store"
+)
+
+func newTestApp(t *testing.T) *scratchApp {
+	t.Helper()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	a := &scratchApp{
+		store:          s,
+		activeNote:     store.DefaultNote,
+		pinned:         true,
+		slashDismissed: -1,
+		stopWatch:      make(chan struct{}),
+	}
+	a.notes, _ = s.ListNotes()
+	a.metas, _ = s.ListNoteMetas()
+	initial, err := s.Read(a.activeNote)
+	if err != nil {
+		t.Fatalf("store.Read: %v", err)
+	}
+	a.lastHash = store.HashContent(initial)
+	a.doc = richtext.NewDocument(richtext.ParseMarkdown(initial))
+	a.lastVersion = a.doc.Version()
+	return a
+}
+
+func TestE2E_NoteLifecycle_DeletePreservesInbox(t *testing.T) {
+	a := newTestApp(t)
+	if err := a.store.Write(store.DefaultNote, "# Inbox\n\n重要内容不能丢\n"); err != nil {
+		t.Fatalf("Write inbox: %v", err)
+	}
+	a.doc.SetText(richtext.ParseMarkdown("# Inbox\n\n重要内容不能丢\n"))
+	a.lastHash = store.HashContent("# Inbox\n\n重要内容不能丢\n")
+
+	a.createQuickNote()
+	created := a.activeNote
+	if created == store.DefaultNote {
+		t.Fatalf("expected new note to be active, still on %q", created)
+	}
+
+	a.deleteNote(created)
+	if a.activeNote != store.DefaultNote {
+		t.Fatalf("expected fallback to inbox, got %q", a.activeNote)
+	}
+	if !strings.Contains(a.doc.Text().PlainText(), "重要内容不能丢") {
+		t.Fatalf("inbox content lost after deleting sibling note: %q", a.doc.Text().PlainText())
+	}
+
+	// Switching to a deleted note must be a no-op
+	a.switchNote(created)
+	if a.activeNote != store.DefaultNote || !strings.Contains(a.doc.Text().PlainText(), "重要内容不能丢") {
+		t.Fatalf("switchNote into deleted note corrupted state: active=%q text=%q", a.activeNote, a.doc.Text().PlainText())
+	}
+
+	// Simulate stale fsnotify event for the deleted note arriving after fallback to inbox
+	a.handleExternalChange(created)
+	if a.activeNote != store.DefaultNote || !strings.Contains(a.doc.Text().PlainText(), "重要内容不能丢") {
+		t.Fatalf("stale watcher event for deleted note blanked inbox: active=%q text=%q", a.activeNote, a.doc.Text().PlainText())
+	}
+}
+
+func TestE2E_CmdEnter_TogglesTaskCheck(t *testing.T) {
+	a := newTestApp(t)
+	md := "# Title\n\n普通段落\n\n- [ ] 任务一\n- [ ] 任务二\n"
+	a.doc.SetText(richtext.ParseMarkdown(md))
+	txt := a.doc.Text()
+
+	total, done := countDocTasks(txt)
+	if total != 2 || done != 0 {
+		t.Fatalf("expected 2 tasks / 0 done, got %d/%d", total, done)
+	}
+
+	// Find paragraph for "任务二" using Paragraph.Start rune offsets
+	var task2Start int
+	found := false
+	for start, para := range txt.Paragraphs() {
+		var sb strings.Builder
+		for _, r := range para.Runs {
+			sb.WriteString(r.Text)
+		}
+		if strings.Contains(sb.String(), "任务二") {
+			task2Start = start
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("could not find task2 paragraph in %q", txt.PlainText())
+	}
+
+	a.doc.SetSelection(task2Start+1, task2Start+1)
+	if handled := a.handleEditorKey(ui.KeyEnter, ui.Super); !handled {
+		t.Fatalf("expected Cmd+Enter to be handled")
+	}
+
+	txt = a.doc.Text()
+	total, done = countDocTasks(txt)
+	if total != 2 || done != 1 {
+		t.Fatalf("expected Cmd+Enter on task2 to check it (2/1), got %d/%d", total, done)
+	}
+
+	// Second Cmd+Enter unchecks it
+	a.handleEditorKey(ui.KeyEnter, ui.Super)
+	total, done = countDocTasks(a.doc.Text())
+	if total != 2 || done != 0 {
+		t.Fatalf("expected second Cmd+Enter to uncheck task2 (2/0), got %d/%d", total, done)
+	}
+}
+
+func TestE2E_SlashCommand_AndHeadingReset(t *testing.T) {
+	a := newTestApp(t)
+	a.doc.SetText(richtext.NewText("/h3"))
+	a.doc.SetSelection(3, 3)
+
+	m := a.detectSlash()
+	if !m.Active || len(m.Items) == 0 || m.Items[0].ID != "h3" {
+		t.Fatalf("expected /h3 slash match, got %+v", m)
+	}
+
+	a.executeSlash(m, 0)
+	txt := a.doc.Text()
+	if txt.PlainText() != "" {
+		t.Fatalf("expected /h3 trigger removed, got %q", txt.PlainText())
+	}
+	if st := txt.ParagraphStyleAt(0); st.Heading != 3 {
+		t.Fatalf("expected heading level 3, got %+v", st)
+	}
+
+	// Type heading text, move to start, press Backspace -> resets heading to body (0)
+	a.doc.InsertText("三级标题测试")
+	a.doc.SetSelection(0, 0)
+	if handled := a.handleEditorKey(ui.KeyBackspace, 0); !handled {
+		t.Fatalf("expected Backspace at heading start to be handled")
+	}
+	if st := a.doc.Text().ParagraphStyleAt(0); st.Heading != 0 {
+		t.Fatalf("expected heading reset to 0, got %+v", st)
+	}
+	if a.doc.Text().PlainText() != "三级标题测试" {
+		t.Fatalf("heading text should be preserved, got %q", a.doc.Text().PlainText())
+	}
+
+	// Slash /date inserts today's date
+	end := a.doc.Text().Len()
+	a.doc.SetSelection(end, end)
+	a.doc.InsertText(" /date")
+	end = a.doc.Text().Len()
+	a.doc.SetSelection(end, end)
+	md := a.detectSlash()
+	if !md.Active || md.Items[0].ID != "date" {
+		t.Fatalf("expected /date match, got %+v", md)
+	}
+	a.executeSlash(md, 0)
+	today := time.Now().Format("2006-01-02")
+	if !strings.Contains(a.doc.Text().PlainText(), today) {
+		t.Fatalf("expected %q in text, got %q", today, a.doc.Text().PlainText())
+	}
+}
+
+func TestE2E_ToolbarLinkAndHeadlessRenderAllStates(t *testing.T) {
+	a := newTestApp(t)
+	a.doc.SetText(richtext.NewText("hello"))
+	a.doc.SetSelection(5, 5)
+	a.linkInput = "example.com"
+	a.applyLinkInput()
+	if !strings.Contains(a.doc.Text().Markdown(), "https://example.com") {
+		t.Fatalf("expected link in markdown, got %q", a.doc.Text().Markdown())
+	}
+
+	// Render every major UI state headlessly to ensure zero layout/runtime panics
+	states := []struct {
+		name  string
+		setup func()
+	}{
+		{"default", func() { a.switcherOpen = false; a.toolbarOpen = false; a.toolbarPop = popupNone }},
+		{"slash_menu", func() {
+			a.doc.SetText(richtext.NewText("/"))
+			a.doc.SetSelection(1, 1)
+		}},
+		{"switcher_open", func() {
+			a.switcherOpen = true
+			a.switcherQuery = "in"
+		}},
+		{"toolbar_open", func() {
+			a.switcherOpen = false
+			a.toolbarOpen = true
+			a.toolbarPop = popupHeading
+		}},
+		{"toolbar_link_popup", func() {
+			a.toolbarOpen = true
+			a.toolbarPop = popupLink
+		}},
+	}
+	for _, tc := range states {
+		tc.setup()
+		img := ui.Render(a.render, 480, 560, 2)
+		if img == nil || img.Bounds().Dx() == 0 {
+			t.Fatalf("state %q failed headless render", tc.name)
+		}
+	}
+
+	// normalizeLinkURL preserves fragments and relative paths
+	if got := normalizeLinkURL("#section"); got != "#section" {
+		t.Fatalf("expected #section preserved, got %q", got)
+	}
+	if got := normalizeLinkURL("../work.md"); got != "../work.md" {
+		t.Fatalf("expected ../work.md preserved, got %q", got)
+	}
+	if got := normalizeLinkURL("example.com"); got != "https://example.com" {
+		t.Fatalf("expected bare host normalized, got %q", got)
+	}
+
+	// Cmd+Enter while slash menu is active must toggle task, NOT execute slash command
+	a.doc.SetText(richtext.NewText("/h3"))
+	a.doc.SetSelection(3, 3)
+	a.handleEditorKey(ui.KeyEnter, ui.Super)
+	if st := a.doc.Text().ParagraphStyleAt(0); st.Heading != 0 || st.List != richtext.Tasks {
+		t.Fatalf("Cmd+Enter with slash active should toggle task, got %+v", st)
+	}
+}
