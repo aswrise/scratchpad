@@ -434,56 +434,70 @@ func (a *scratchApp) render(c *ui.Context) {
 						})
 				})
 
-			// Freeform Markdown WYSIWYG canvas
+			// Freeform Markdown WYSIWYG canvas inside full-width Scroll so scrollbar stays at window right edge
 			var edRect ui.Rect
 			const bodyFontSize = float32(14.0)
 			const bodyLineHeight = float32(1.44)
-			ui.Column(c).
+			_, winH := c.Size()
+			minEdH := winH - 116
+			if minEdH < 120 {
+				minEdH = 120
+			}
+			edH := minEdH
+			if ch, ok := a.doc.ContentHeight(); ok && ch+24 > edH {
+				edH = ch + 24
+			}
+			ui.Scroll(c).
 				FillWidth().
 				Grow(1).
-				Padding(12, 24, 12, 24).
-				Cursor(ui.CursorText).
 				Children(func() {
-					edEl := richtext.EditorBase(c, a.doc, richtext.EditorOptions{
-						Font: ui.Font{
-							// Empty Family invokes macOS NSFont.systemFont directly (exact same optical sizing & tracking as Raycast Notes).
-							Family:     "",
-							Size:       bodyFontSize,
-							Weight:     400,
-							LineHeight: bodyLineHeight,
-							Thicken:    false,
-						},
-						Theme:       pal.richTheme,
-						Placeholder: "Write a note… (type / for commands)",
-						HideMarker: func(p int, st richtext.ParagraphStyle) bool {
-							return st.List == richtext.Tasks || st.List == richtext.Bullets
-						},
-						Space: func(p int) float32 {
-							if p <= 0 || p >= len(paraStyles) {
-								return 0
+					ui.Column(c).
+						FillWidth().
+						Padding(12, 24, 12, 24).
+						Cursor(ui.CursorText).
+						Children(func() {
+							edEl := richtext.EditorBase(c, a.doc, richtext.EditorOptions{
+								Font: ui.Font{
+									// Empty Family invokes macOS NSFont.systemFont directly (exact same optical sizing & tracking as Raycast Notes).
+									Family:     "",
+									Size:       bodyFontSize,
+									Weight:     400,
+									LineHeight: bodyLineHeight,
+									Thicken:    false,
+								},
+								Theme:       pal.richTheme,
+								Placeholder: "Write a note… (type / for commands)",
+								NoScrollbar: true,
+								HideMarker: func(p int, st richtext.ParagraphStyle) bool {
+									return st.List == richtext.Tasks || st.List == richtext.Bullets
+								},
+								Space: func(p int) float32 {
+									if p <= 0 || p >= len(paraStyles) {
+										return 0
+									}
+									if paraStyles[p].List != richtext.NoList {
+										return 7
+									}
+									return 6
+								},
+								OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+									return a.handleEditorKey(key, mods)
+								},
+								OnCommand: func(name string) bool {
+									if name == "paste" {
+										return a.pasteImageFromClipboard()
+									}
+									return false
+								},
+							}).FillWidth().Height(edH).Cursor(ui.CursorText).DrawOver(func(p *ui.Painter, r ui.Rect) {
+								paintRaycastMarkers(p, r, a.doc, txt, pal, bodyFontSize, bodyLineHeight)
+							})
+							if a.focusEditor {
+								a.focusEditor = false
+								edEl.Focus()
 							}
-							if paraStyles[p].List != richtext.NoList {
-								return 7
-							}
-							return 6
-						},
-						OnKey: func(key ui.Key, mods ui.Modifiers) bool {
-							return a.handleEditorKey(key, mods)
-						},
-						OnCommand: func(name string) bool {
-							if name == "paste" {
-								return a.pasteImageFromClipboard()
-							}
-							return false
-						},
-					}).Fill().Cursor(ui.CursorText).DrawOver(func(p *ui.Painter, r ui.Rect) {
-						paintRaycastMarkers(p, r, a.doc, txt, pal, bodyFontSize, bodyLineHeight)
-					})
-					if a.focusEditor {
-						a.focusEditor = false
-						edEl.Focus()
-					}
-					edRect = edEl.Bounds()
+							edRect = edEl.Bounds()
+						})
 				})
 
 			// Clicking empty space below the last line moves the caret to the end of the note.
