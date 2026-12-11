@@ -301,3 +301,33 @@ func TestE2E_TrailingBlankLinesSurviveReload(t *testing.T) {
 		t.Fatalf("markdown round-trip not idempotent:\nfirst:  %q\nsecond: %q", md, md2)
 	}
 }
+
+func TestE2E_HeadingToggle_PressAgainReturnsToBody(t *testing.T) {
+	a := newTestApp(t)
+	a.doc.SetText(richtext.NewText("标题切换测试"))
+	a.doc.SetSelection(2, 2)
+
+	// ⌘1 -> H1, press ⌘1 again -> back to body (0)
+	a.toggleHeading(1)
+	if got := a.doc.Text().ParagraphStyleAt(2).Heading; got != 1 {
+		t.Fatalf("first toggleHeading(1): got %d, want 1", got)
+	}
+	a.toggleHeading(1)
+	if got := a.doc.Text().ParagraphStyleAt(2).Heading; got != 0 {
+		t.Fatalf("second toggleHeading(1) should reset to body: got %d, want 0", got)
+	}
+
+	// ⌘2 -> H2, then ⌘3 -> H3 directly, then ⌘3 again -> back to body (0)
+	a.toggleHeading(2)
+	if got := a.doc.Text().ParagraphStyleAt(2).Heading; got != 2 {
+		t.Fatalf("toggleHeading(2): got %d, want 2", got)
+	}
+	a.toggleHeading(3)
+	if got := a.doc.Text().ParagraphStyleAt(2).Heading; got != 3 {
+		t.Fatalf("switch H2 -> H3: got %d, want 3", got)
+	}
+	a.toggleHeading(3)
+	if got := a.doc.Text().ParagraphStyleAt(2).Heading; got != 0 {
+		t.Fatalf("second toggleHeading(3) should reset to body: got %d, want 0", got)
+	}
+}

@@ -576,9 +576,9 @@ func (a *scratchApp) renderToolbarPopupOverlay(c *ui.Context, pal palette) {
 		leftOffset = winW - 320
 		items = []popItem{
 			{"T", "正文", modShortcut("0"), func() { a.resetParagraphToBody() }},
-			{"H1", "一级标题", modShortcut("1"), func() { a.doc.SetHeading(1) }},
-			{"H2", "二级标题", modShortcut("2"), func() { a.doc.SetHeading(2) }},
-			{"H3", "三级标题", modShortcut("3"), func() { a.doc.SetHeading(3) }},
+			{"H1", "一级标题", modShortcut("1"), func() { a.toggleHeading(1) }},
+			{"H2", "二级标题", modShortcut("2"), func() { a.toggleHeading(2) }},
+			{"H3", "三级标题", modShortcut("3"), func() { a.toggleHeading(3) }},
 		}
 	case popupInline:
 		leftOffset = winW - 280

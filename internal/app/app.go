@@ -799,17 +799,24 @@ func (a *scratchApp) handleShortcuts(c *ui.Context) {
 		a.checkDocEdited()
 	})
 	c.OnWindowShortcut(mod, ui.Key1, func() {
-		a.doc.SetHeading(1)
-		a.checkDocEdited()
+		a.toggleHeading(1)
 	})
 	c.OnWindowShortcut(mod, ui.Key2, func() {
-		a.doc.SetHeading(2)
-		a.checkDocEdited()
+		a.toggleHeading(2)
 	})
 	c.OnWindowShortcut(mod, ui.Key3, func() {
-		a.doc.SetHeading(3)
-		a.checkDocEdited()
+		a.toggleHeading(3)
 	})
+}
+
+func (a *scratchApp) toggleHeading(level int) {
+	_, caret := a.doc.Selection()
+	if a.doc.Text().ParagraphStyleAt(caret).Heading == level {
+		a.doc.SetHeading(0)
+	} else {
+		a.doc.SetHeading(level)
+	}
+	a.checkDocEdited()
 }
 
 func (a *scratchApp) showAndFocus() {
