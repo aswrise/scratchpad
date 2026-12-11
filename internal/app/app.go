@@ -470,6 +470,12 @@ func (a *scratchApp) render(c *ui.Context) {
 						OnKey: func(key ui.Key, mods ui.Modifiers) bool {
 							return a.handleEditorKey(key, mods)
 						},
+						OnCommand: func(name string) bool {
+							if name == "paste" {
+								return a.pasteImageFromClipboard()
+							}
+							return false
+						},
 					}).Fill().Cursor(ui.CursorText).DrawOver(func(p *ui.Painter, r ui.Rect) {
 						paintRaycastMarkers(p, r, a.doc, txt, pal, bodyFontSize, bodyLineHeight)
 					})
@@ -522,29 +528,33 @@ func (a *scratchApp) parseMarkdownWithAssets(md string) richtext.Text {
 		return txt
 	}
 	// Resolve local assets/... attachments so embedded images render after reopen/switch/reload.
-	offset := 0
+	var paras []richtext.Paragraph
+	changed := false
 	for _, para := range txt.Paragraphs() {
-		for _, run := range para.Runs {
-			runLen := utf8.RuneCountInString(run.Text)
-			if run.Attributes.Attachment != nil && run.Attributes.Attachment.Image == nil {
-				u := run.Attributes.Attachment.URL
+		runs := make([]richtext.Run, len(para.Runs))
+		copy(runs, para.Runs)
+		for i := range runs {
+			if runs[i].Attributes.Attachment != nil && runs[i].Attributes.Attachment.Image == nil {
+				u := runs[i].Attributes.Attachment.URL
 				if strings.HasPrefix(u, "assets/") && !strings.Contains(u, "..") {
 					if data, err := os.ReadFile(filepath.Join(a.store.Dir, filepath.FromSlash(u))); err == nil {
 						if img, err := ui.DecodeImage(data); err == nil {
-							att := *run.Attributes.Attachment
+							att := *runs[i].Attributes.Attachment
 							att.Image = img
-							txt = txt.Format(offset, offset+runLen, func(attr *richtext.Attributes) {
-								attr.Attachment = &att
-							})
+							runs[i].Attributes.Attachment = &att
+							changed = true
 						}
 					}
 				}
 			}
-			offset += runLen
 		}
-		offset++ // paragraph newline
+		para.Runs = runs
+		paras = append(paras, para)
 	}
-	return txt
+	if !changed {
+		return txt
+	}
+	return richtext.TextOf(paras...)
 }
 
 func paintRaycastMarkers(p *ui.Painter, r ui.Rect, doc *richtext.Document, txt richtext.Text, pal palette, fontSize, lineHeight float32) {
@@ -640,6 +650,13 @@ func (a *scratchApp) handleEditorKey(key ui.Key, mods ui.Modifiers) bool {
 				}
 				return true
 			}
+		}
+	}
+
+	// Cmd+V (macOS) / Ctrl+V (Windows/Linux): paste clipboard image at caret if present.
+	if key == ui.KeyV && mods == primaryMod() {
+		if a.pasteImageFromClipboard() {
+			return true
 		}
 	}
 

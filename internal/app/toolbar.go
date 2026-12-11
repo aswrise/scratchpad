@@ -61,6 +61,94 @@ func (a *scratchApp) toggleToolbarPopup(p toolbarPopup) {
 	}
 }
 
+func isImageExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return true
+	}
+	return false
+}
+
+// saveImageAsset writes image bytes to a unique file under <store.Dir>/assets/ and returns (destPath, relURL, decodedImage).
+func (a *scratchApp) saveImageAsset(data []byte, ext string) (string, string, ui.ImageSource, error) {
+	img, err := ui.DecodeImage(data)
+	if err != nil {
+		return "", "", nil, err
+	}
+	assetsDir := filepath.Join(a.store.Dir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		return "", "", nil, err
+	}
+	ext = strings.ToLower(ext)
+	if !isImageExt(ext) {
+		ext = ".png"
+	}
+	f, err := os.CreateTemp(assetsDir, fmt.Sprintf("img-%d-*%s", time.Now().Unix(), ext))
+	if err != nil {
+		return "", "", nil, err
+	}
+	destPath := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = os.Remove(destPath)
+		return "", "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(destPath)
+		return "", "", nil, err
+	}
+	relURL := filepath.ToSlash(filepath.Join("assets", filepath.Base(destPath)))
+	return destPath, relURL, img, nil
+}
+
+// insertImageBytes saves image bytes into assets/ and inserts the attachment at the current caret/selection.
+func (a *scratchApp) insertImageBytes(data []byte, name, ext string) bool {
+	_, relURL, img, err := a.saveImageAsset(data, ext)
+	if err != nil {
+		return false
+	}
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(relURL)
+	}
+	a.doc.InsertAttachment(&richtext.Attachment{
+		Image: img,
+		Name:  name,
+		URL:   relURL,
+	})
+	a.focusEditor = true
+	a.checkDocEdited()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+	return true
+}
+
+// pasteImageFromClipboard inserts an image (or copied image files) from the system clipboard at the caret.
+// Returns false when the clipboard holds no image so normal text paste proceeds untouched.
+func (a *scratchApp) pasteImageFromClipboard() bool {
+	if data := mygo.Clipboard.ReadImage(); len(data) > 0 {
+		return a.insertImageBytes(data, "pasted-image.png", ".png")
+	}
+	if paths, err := mygo.Clipboard.ReadFiles(); err == nil && len(paths) > 0 {
+		inserted := false
+		for _, p := range paths {
+			ext := filepath.Ext(p)
+			if !isImageExt(ext) {
+				continue
+			}
+			data, err := os.ReadFile(p)
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			if a.insertImageBytes(data, filepath.Base(p), ext) {
+				inserted = true
+			}
+		}
+		return inserted
+	}
+	return false
+}
+
 func (a *scratchApp) insertImageViaDialog() {
 	a.mu.Lock()
 	originNote := a.activeNote
@@ -83,34 +171,11 @@ func (a *scratchApp) insertImageViaDialog() {
 		if err != nil {
 			return
 		}
-		img, err := ui.DecodeImage(data)
+		destPath, relURL, img, err := a.saveImageAsset(data, filepath.Ext(src))
 		if err != nil {
-			return
-		}
-		assetsDir := filepath.Join(a.store.Dir, "assets")
-		if err := os.MkdirAll(assetsDir, 0o755); err != nil {
-			return
-		}
-		ext := strings.ToLower(filepath.Ext(src))
-		if ext == "" {
-			ext = ".png"
-		}
-		f, err := os.CreateTemp(assetsDir, fmt.Sprintf("img-%d-*%s", time.Now().Unix(), ext))
-		if err != nil {
-			return
-		}
-		destPath := f.Name()
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			_ = os.Remove(destPath)
-			return
-		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(destPath)
 			return
 		}
 		base := filepath.Base(src)
-		relURL := filepath.ToSlash(filepath.Join("assets", filepath.Base(destPath)))
 		if a.win != nil {
 			a.win.Update(func() {
 				a.mu.Lock()

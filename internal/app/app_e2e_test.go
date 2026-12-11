@@ -1,6 +1,10 @@
 package app
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -227,5 +231,40 @@ func TestE2E_ToolbarLinkAndHeadlessRenderAllStates(t *testing.T) {
 	a.handleEditorKey(ui.KeyEnter, primaryMod())
 	if st := a.doc.Text().ParagraphStyleAt(0); st.Heading != 0 || st.List != richtext.Tasks {
 		t.Fatalf("Cmd+Enter with slash active should toggle task, got %+v", st)
+	}
+}
+
+func TestE2E_InsertImageAtCaretAndReload(t *testing.T) {
+	a := newTestApp(t)
+	a.doc.SetText(richtext.NewText("before  after"))
+	a.doc.SetSelection(7, 7)
+
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(0, 0, color.RGBA{R: 255, G: 80, B: 70, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+
+	if ok := a.insertImageBytes(buf.Bytes(), "shot.png", ".png"); !ok {
+		t.Fatalf("expected insertImageBytes to succeed")
+	}
+	md := a.doc.Text().Markdown()
+	if !strings.Contains(md, "before ![shot.png](assets/") || !strings.Contains(md, ") after") {
+		t.Fatalf("expected image inserted at caret between 'before ' and ' after', got %q", md)
+	}
+
+	// Reload via parseMarkdownWithAssets and verify decoded Image is restored
+	reloaded := a.parseMarkdownWithAssets(md)
+	foundImage := false
+	for _, para := range reloaded.Paragraphs() {
+		for _, run := range para.Runs {
+			if run.Attributes.Attachment != nil && run.Attributes.Attachment.Image != nil {
+				foundImage = true
+			}
+		}
+	}
+	if !foundImage {
+		t.Fatalf("expected reloaded markdown to restore decoded attachment image")
 	}
 }
