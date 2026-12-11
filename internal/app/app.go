@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image/color"
 	"image/png"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -587,84 +586,6 @@ func (a *scratchApp) render(c *ui.Context) {
 
 	a.renderToolbarPopupOverlay(c, pal)
 	a.renderSwitcherOverlay(c, pal)
-}
-
-func serializeNoteMarkdown(txt richtext.Text) string {
-	md := txt.Markdown()
-	// Count trailing empty body paragraphs so intentional blank lines at EOF survive CommonMark reload.
-	var paras []richtext.Paragraph
-	for _, p := range txt.Paragraphs() {
-		paras = append(paras, p)
-	}
-	trailing := 0
-	for i := len(paras) - 1; i >= 0; i-- {
-		p := paras[i]
-		if len(p.Runs) == 0 && p.Style.Heading == 0 && p.Style.List == richtext.NoList && !p.Style.Quote && !p.Style.CodeBlock && p.Style.Row == richtext.NoRow {
-			trailing++
-		} else {
-			break
-		}
-	}
-	if trailing == 0 {
-		return md
-	}
-	trimmed := strings.TrimRight(md, "\n")
-	if trimmed == "" {
-		return strings.Repeat("\n", trailing)
-	}
-	return trimmed + strings.Repeat("\n", trailing+1)
-}
-
-func (a *scratchApp) parseMarkdownWithAssets(md string) richtext.Text {
-	trailing := 0
-	if md != "" {
-		trimmed := strings.TrimRight(md, "\n")
-		nl := len(md) - len(trimmed)
-		if trimmed == "" {
-			trailing = nl
-		} else if nl > 1 {
-			trailing = nl - 1
-		}
-	}
-
-	txt := richtext.ParseMarkdown(md)
-	hasImg := strings.Contains(md, "![")
-	if !hasImg && trailing == 0 {
-		return txt
-	}
-	// Resolve local assets/... attachments and restore intentional trailing blank lines.
-	var paras []richtext.Paragraph
-	changed := trailing > 0
-	for _, para := range txt.Paragraphs() {
-		runs := make([]richtext.Run, len(para.Runs))
-		copy(runs, para.Runs)
-		if hasImg {
-			for i := range runs {
-				if runs[i].Attributes.Attachment != nil && runs[i].Attributes.Attachment.Image == nil {
-					u := runs[i].Attributes.Attachment.URL
-					if strings.HasPrefix(u, "assets/") && !strings.Contains(u, "..") {
-						if data, err := os.ReadFile(filepath.Join(a.store.Dir, filepath.FromSlash(u))); err == nil {
-							if img, err := ui.DecodeImage(data); err == nil {
-								att := *runs[i].Attributes.Attachment
-								att.Image = img
-								runs[i].Attributes.Attachment = &att
-								changed = true
-							}
-						}
-					}
-				}
-			}
-		}
-		para.Runs = runs
-		paras = append(paras, para)
-	}
-	for i := 0; i < trailing; i++ {
-		paras = append(paras, richtext.Paragraph{})
-	}
-	if !changed {
-		return txt
-	}
-	return richtext.TextOf(paras...)
 }
 
 func paintRaycastMarkers(p *ui.Painter, r ui.Rect, doc *richtext.Document, txt richtext.Text, pal palette, fontSize, lineHeight float32) {

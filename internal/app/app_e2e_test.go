@@ -288,10 +288,16 @@ func TestE2E_InsertImageAtCaretAndReload(t *testing.T) {
 
 func TestE2E_TrailingBlankLinesSurviveReload(t *testing.T) {
 	a := newTestApp(t)
-	a.doc.SetText(richtext.NewText("第一行\n\n\n\n"))
+	// Leading blank line, 3 middle blank lines between paragraphs, and 4 trailing blank lines at EOF.
+	a.doc.SetText(richtext.NewText("\n第一段\n\n\n\n第二段\n\n\n\n"))
 	md := serializeNoteMarkdown(a.doc.Text())
 	reloaded := a.parseMarkdownWithAssets(md)
 	if got, want := reloaded.ParagraphCount(), a.doc.Text().ParagraphCount(); got != want {
-		t.Fatalf("trailing blank lines lost across reload: got %d paragraphs, want %d (md=%q)", got, want, md)
+		t.Fatalf("blank lines lost across reload: got %d paragraphs, want %d\nmd=%q", got, want, md)
+	}
+	// Second round-trip must be byte-identical
+	md2 := serializeNoteMarkdown(reloaded)
+	if md2 != md {
+		t.Fatalf("markdown round-trip not idempotent:\nfirst:  %q\nsecond: %q", md, md2)
 	}
 }
