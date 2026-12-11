@@ -8,9 +8,9 @@ mkdir -p "$DIST"
 cd "$ROOT"
 
 # GUI executable (no console window flash on Windows)
-GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o "$DIST/Scratchpad.exe" ./cmd/scratchpad
+GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o "$DIST/Vellum.exe" ./cmd/scratchpad
 
 # CLI / MCP executable (preserves stdout/stdin for terminal & MCP hosts)
-GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o "$DIST/scratchpad-cli.exe" ./cmd/scratchpad
+GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o "$DIST/vellum-cli.exe" ./cmd/scratchpad
 
-ls -lh "$DIST/Scratchpad.exe" "$DIST/scratchpad-cli.exe"
+ls -lh "$DIST/Vellum.exe" "$DIST/vellum-cli.exe"

@@ -131,7 +131,7 @@ func Run(s *store.Store) error {
 
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "Scratchpad",
+			Title:           "Vellum",
 			Width:           480,
 			Height:          560,
 			MinWidth:        320,
@@ -913,7 +913,7 @@ func (a *scratchApp) setupMenu() {
 	// with Scratchpad's own native macOS menu bar bindings.
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: "Scratchpad",
+			Label: "Vellum",
 			Submenu: []*mygo.MenuItem{
 				{Role: mygo.RoleHide},
 				{Role: mygo.RoleHideOthers},
@@ -1008,14 +1008,14 @@ func (a *scratchApp) setupTray() {
 		ID:             "scratchpad",
 		Icon:           buf.Bytes(),
 		IconIsTemplate: true,
-		ToolTip:        "Scratchpad",
+		ToolTip:        "Vellum",
 	})
 	if err != nil {
 		return
 	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: "显示 / 隐藏 Scratchpad",
+			Label: "显示 / 隐藏 Vellum",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.toggleVisibility()
 			},
@@ -1029,7 +1029,7 @@ func (a *scratchApp) setupTray() {
 		},
 		mygo.Separator(),
 		{
-			Label: "退出 Scratchpad",
+			Label: "退出 Vellum",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.mu.Lock()
 				a.quitting = true
