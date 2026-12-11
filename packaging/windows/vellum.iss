@@ -33,7 +33,7 @@ Name: "addtopath"; Description: "Add vellum CLI to user PATH"; GroupDescription:
 
 [Files]
 Source: "..\..\dist\Vellum.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\dist\vellum.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\vellum-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

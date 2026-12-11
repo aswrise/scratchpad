@@ -58,7 +58,7 @@ jobs:
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
           go build -ldflags="-s -w -H=windowsgui" -o dist\Vellum.exe ./cmd/scratchpad
-          go build -ldflags="-s -w" -o dist\vellum.exe ./cmd/scratchpad
+          go build -ldflags="-s -w" -o dist\vellum-cli.exe ./cmd/scratchpad
       - name: Build Inno Setup installer & portable zip
         shell: pwsh
         env:
@@ -78,7 +78,7 @@ jobs:
             $iscc = $iscc.Source
           }
           & $iscc "/DAppVersion=$ver" packaging\windows\vellum.iss
-          Compress-Archive -Path dist\Vellum.exe,dist\vellum.exe,README.md -DestinationPath "dist\Vellum-$($env:TAG)-windows-amd64-portable.zip" -Force
+          Compress-Archive -Path dist\Vellum.exe,dist\vellum-cli.exe,README.md -DestinationPath "dist\Vellum-$($env:TAG)-windows-amd64-portable.zip" -Force
           Get-ChildItem dist
       - uses: actions/upload-artifact@v4
         with:
